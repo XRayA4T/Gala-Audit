@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.2"
+VERSION = "0.16.3"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -687,7 +687,6 @@ SKIP_NAME = re.compile(r"^[.~]|\.(part|partial|tmp|crdownload|download|lock)$|^(
 SESSION_RX = re.compile(r"(?i)(?:\bsession|\bsess|\bses)\s*[-_#.]?\s*(\d{1,2})(?!\d)|(?<![a-z0-9])s(\d{1,2})(?![0-9])")
 EVENT_RX = re.compile(r"(?i)(?:\bevent|\bevt|\bev|(?<![a-z0-9])e)\s*[-_#.]?\s*(\d{1,3})(?!\d)")
 GEN7_RX = re.compile(r"Event:\s*(\d+)\s+Heat:\s*(\d+)\s+Race\s*#\s*(\d+)")   # \s also matches line breaks
-GEN7_TIME = re.compile(r"(?<![\d:.])(?:\d{1,2}:)?\d{2}\.\d{2}(?![\d.])")   # a swim time on a Gen7 race
 GEN7_SESSION = re.compile(r"Session:\s*(\d+)")
 OCR_LANE = re.compile(r"-event0*(\d+)-lane(\d+)-p\d+\.json$", re.I)
 OCR_SLIP = re.compile(r"-event0*(\d+)-heat\d+-lane\d+-p\d+\.json$", re.I)
@@ -703,46 +702,6 @@ SETTLE = 6   # seconds a new file's size and time must stay the same before it i
 
 def _first(m):
     return int(next(g for g in m.groups() if g)) if m else None
-
-
-def merge_changes(old, new):
-    """The swims whose result differs between two merge results files (by swimmer ID and event): heat, lane, time,
-    status and DQ code; and entries in only one of them. One line each, for people to check."""
-    def read(path):
-        out, d1, key = {}, "", None
-        try:
-            with open(path, encoding="latin-1", newline="") as fh:
-                lines = fh.read().splitlines()
-        except OSError:
-            return out
-        for ln in lines:
-            if ln.startswith("D1"):
-                d1 = ln
-            elif ln.startswith("E1"):
-                key = (ln[2:8].strip(), int(ln[38:42] or 0))
-                out[key] = {"name": "%s, %s" % (d1[8:28].strip(), d1[28:48].strip()), "res": None}
-            elif ln.startswith("E2") and key in out:
-                heat, lane = ln[20:23].strip(), ln[23:26].strip()
-                out[key]["res"] = (int(heat) if heat.isdigit() else 0, int(lane) if lane.isdigit() else 0,
-                                   ln[3:11].strip(), ln[12:15].strip())
-        return out
-
-    def show(r):
-        if not r or not r[0]:
-            return "no result"
-        return "H%d L%d %s%s" % (r[0], r[1], r[2] if r[2] not in ("", "0,00") else "no time",
-                                  {"R": " N/S", "": ""}.get(r[3], " " + r[3]))
-    a, b = read(old), read(new)
-    out = []
-    for k in sorted(set(a) | set(b), key=lambda k: (k[1], (b.get(k) or a.get(k))["name"])):
-        name = (b.get(k) or a.get(k))["name"]
-        if k not in b:
-            out.append("%s (ID %s): in the previous file only (%s)" % (name, k[0], show(a[k]["res"])))
-        elif k not in a:
-            out.append("%s (ID %s): new in this file (%s)" % (name, k[0], show(b[k]["res"])))
-        elif a[k]["res"] != b[k]["res"]:
-            out.append("%s (ID %s): %s -> %s" % (name, k[0], show(a[k]["res"]), show(b[k]["res"])))
-    return out
 
 
 def _ls(folder):
@@ -813,75 +772,6 @@ def _same_file(a, b):
                     return True
     except OSError:
         return False
-
-
-
-# Confirmations: each swim with a time, by how its TP, PB and SW median agree (within CONFIRM_TOL hundredths).
-# (key, title, what it holds, options to pick from (the first needs no reason), the value shown when there's no choice)
-CONFIRM_TOL = 30
-CONFIRM_SECTIONS = [
-    ("allmatch", "All Match", "TP, PB and the SW median agree within 0.30 s: TP", ["tp", "sw", "pb"], "tp"),
-    ("nopb", "All Match NO PB", "No PB; TP and the SW median agree within 0.30 s: TP", ["tp", "sw"], "tp"),
-    ("notp", "All Match NO TP", "No TP; PB and the SW median agree within 0.30 s: the SW median", [], "sw"),
-    ("notppb", "SW Median - No TP or BP - all SW within 0.3s of Median", "No TP and no PB; every SW time within 0.30 s of "
-               "the SW median: the SW median", [], "sw"),
-    ("notppbx", "SW Median - No TP or BP - not all SW within 0.3s of Median", "No TP and no PB; an SW time more than "
-                "0.30 s from the SW median, or only one SW time: confirm the SW median, or override it with a time and "
-                "a reason", ["sw"], None),
-    ("overlap", "Overlap", "Two of the three pairs (TP-PB, TP-SW median, PB-SW median) agree within 0.30 s, the third "
-                "doesn't", ["tp", "sw", "pb"], None),
-    ("badtp", "Bad TP - Rest Match", "PB and the SW median agree within 0.30 s, TP doesn't", ["sw", "tp", "pb"], None),
-    ("badsw", "Bad SW Median - TP/BP Match", "TP and PB agree within 0.30 s, the SW median doesn't", ["tp", "sw", "pb"], None),
-    ("badpb", "Bad PB - TP/SW Median Match", "TP and the SW median agree within 0.30 s, PB doesn't", ["tp", "sw", "pb"], None),
-    ("notpmis", "NO TP - SW Median - BP Mismatch", "No TP; PB and the SW median don't agree within 0.30 s", ["sw", "pb"], None),
-    ("nomatch", "No Match", "No two of TP, PB and the SW median agree within 0.30 s", ["sw", "tp", "pb"], None),
-]
-PICK_NAME = {"tp": "TP", "pb": "PB", "sw": "SW median", "time": "Override"}
-# Sections whose swims can be given a time typed in (pick "time", with a reason) in place of TP, PB or the SW median.
-OVERRIDE = {"notppbx"}
-# Sections whose swims start confirmed with the first option; another pick (with a reason) can be made per swim.
-AUTO_CONFIRM = {"allmatch", "nopb"}
-
-
-def _hund(t):
-    """'1:05.32' or '32.10' -> hundredths (None if it isn't a time)."""
-    m = re.fullmatch(r"\s*(?:(\d{1,2}):)?(\d{1,2})\.(\d{2})\d*\s*", str(t or ""))
-    return (int(m.group(1) or 0) * 60 + int(m.group(2))) * 100 + int(m.group(3)) if m else None
-
-
-def _hstr(h):
-    """Hundredths -> '1:05.32' or '35.10'."""
-    m, rest = divmod(int(h), 6000)
-    return ("%d:%02d.%02d" % (m, rest // 100, rest % 100)) if m else "%d.%02d" % (rest // 100, rest % 100)
-
-
-def sw_median(times):
-    """The SW median of times in hundredths, as the final time takes it: the middle one, or for an even count the
-    mean of the middle two with the thousandths dropped."""
-    v = sorted(times)
-    if not v:
-        return None
-    k = len(v) // 2
-    return v[k] if len(v) % 2 else (v[k - 1] + v[k]) // 2
-
-
-def confirm_category(tp, pb, med, tol=CONFIRM_TOL, sw=None):
-    """The confirmation section of a swim from its TP, PB and SW median (hundredths or None), and its SW times."""
-    ok = lambda a, b: a is not None and b is not None and abs(a - b) <= tol  # noqa: E731
-    if tp is not None and pb is not None and med is not None:
-        pairs = ok(tp, pb) + ok(tp, med) + ok(pb, med)
-        return ("allmatch" if pairs == 3 else "overlap" if pairs == 2 else "badsw" if ok(tp, pb)
-                else "badtp" if ok(pb, med) else "badpb" if ok(tp, med) else "nomatch")
-    if tp is not None and med is not None:
-        return "nopb" if ok(tp, med) else "nomatch"
-    if pb is not None and med is not None:
-        return "notp" if ok(pb, med) else "notpmis"
-    if med is not None:   # the SW median alone: is every watch within the tolerance of their median?
-        sw = [x for x in sw or [] if x is not None]
-        return "notppb" if len(sw) >= 2 and all(abs(x - med) <= tol for x in sw) else "notppbx"
-    if tp is not None or pb is not None:   # TP and/or PB with no SW times
-        return "nomatch"
-    return None
 
 
 class Gala:
@@ -1116,99 +1006,6 @@ class Gala:
                     "lanes": {e: sorted(v) for e, v in lanes.items()}}
         return self._cached("lanesprint", path, run) or {"events": [], "sheets": 0, "heats": {}, "lanes": {}}
 
-    def session_report(self, path):
-        """Meet Manager's Session Report (one per gala): {sessions: [{n, name, events: [in swim order], heats: {e: n}}]};
-        no sessions if the PDF isn't one."""
-        def run(p):
-            try:
-                txt = self._tool(["pdftotext", "-layout"], p, 60)
-            except (OSError, subprocess.SubprocessError):
-                return {"sessions": []}
-            if not re.search(r"(?i)\bSession Report\b", txt):
-                return {"sessions": []}
-            out, cur = [], None
-            for ln in txt.splitlines():
-                m = re.match(r"\s*Session:\s*(\d{1,2})\s*(.*?)\s*$", ln)
-                if m:
-                    cur = {"n": int(m.group(1)), "name": m.group(2), "events": [], "heats": {}}
-                    out.append(cur)
-                    continue
-                m = re.match(r"\s*[A-Za-z][A-Za-z ]*?\s+(\d{1,4})\s+\S.*?\s{2,}(\d+)\s+(\d+)\s+\d{1,2}:\d\d\s*[AP]M", ln)
-                if m and cur is not None:
-                    e = int(m.group(1))
-                    if e not in cur["events"]:
-                        cur["events"].append(e)
-                        cur["heats"][e] = int(m.group(3))
-            return {"sessions": [s for s in out if s["events"]]}
-        return self._cached("sessreport", path, run) or {"sessions": []}
-
-    def results_pdf_session(self, path):
-        """The session of Meet Manager's printed Results ("Results - Session 1 - Friday"), or 0 if it isn't one."""
-        m = re.search(r"Results\s*-\s*Session\s+(\d{1,2})\b", self.pdf_text(path) or "")
-        return int(m.group(1)) if m and "Finals Time" in (self.pdf_text(path) or "") else 0
-
-    def session_file(self):
-        """The gala's session report: (session it is in, file), the newest anywhere, or (None, None)."""
-        best = (None, None)
-        for m in self.sessions():
-            f = self.meet_files(m)["sessions"]
-            if f and (best[1] is None or f[-1]["mtime"] > best[1]["mtime"]):
-                best = (m, f[-1])
-        return best
-
-    def session_plan(self):
-        """{session: [events in swim order]} from the session report, or {} when there is none."""
-        m, f = self.session_file()
-        if not f:
-            return {}
-        rep = self.session_report(os.path.join(self.sdir(m, "meet"), f["name"]))
-        return {s["n"]: s["events"] for s in rep["sessions"]}
-
-    def _plan_details(self):
-        m, f = self.session_file()
-        return self.session_report(os.path.join(self.sdir(m, "meet"), f["name"]))["sessions"] if f else []
-
-    def plan_session(self, races):
-        """The session the session report gives every event of these Gen7 races, or None. It wins over Gen7's own
-        "Session:" line, which restarts at 1 when Gen7 is set up as a new meet for a later day."""
-        plan = self.session_plan()
-        found = {n for r in races for n, evs in plan.items() if r["event"] in evs}
-        return found.pop() if len(found) == 1 else None
-
-    def refile_gen7(self):
-        """Gen7 race PDFs in a session whose events the session report puts in another session are moved there
-        (not ones moved into a session by hand)."""
-        kept = self.state.get("keptGen7", [])
-        for n in self.sessions():
-            d = self.sdir(n, "gen7")
-            for f in _ls(d):
-                p = os.path.join(d, f["name"])
-                if f["dir"] or not f["name"].lower().endswith(".pdf") or "S%d/%s" % (n, f["name"]) in kept:
-                    continue
-                races = self.gen7(p)["races"]
-                m = self.plan_session(races) if races else None
-                if not m or m == n:
-                    continue
-                g = self.sdir(m, "gen7")
-                dest = os.path.join(g, f["name"])
-                if os.path.exists(dest):
-                    if _same_file(p, dest):
-                        os.unlink(p)
-                        continue
-                    dest = os.path.join(g, _unique(g, f["name"]))
-                shutil.move(p, dest)
-                self.log("%s → S%d/gen7 (the session report has event %s in session %d)"
-                         % (f["name"], m, ", ".join(str(e) for e in sorted({r["event"] for r in races})), m),
-                         name=f["name"], to="S%d/gen7" % m, kind="gen7")
-
-    def ensure_plan_sessions(self):
-        """Every session in the session report has its folders (a new session appears on the checklist)."""
-        have = set(self.sessions())
-        for n in self.session_plan():
-            if n not in have:
-                self.sdir(n)
-                self.log("Session %d created from the session report" % n, to="S%d" % n)
-
     def all_prints(self):
         """Every printed lane sheet PDF in any session: [(session, name, info)]. A print can cover several sessions."""
         out = []
@@ -1231,16 +1028,12 @@ class Gala:
                 txt = ""
             races = []
             # pdftotext may put "Event: 7", "Heat: 2" and "Race # 44" on lines of their own, so search the whole
-            # text; the event title is the last line before "Event:". "timed": the race has a time on it (a race
-            # with none is a false start or a technical problem, and is passed over).
-            found = list(GEN7_RX.finditer(txt))
-            for i, m in enumerate(found):
+            # text; the event title is the last line before "Event:".
+            for m in GEN7_RX.finditer(txt):
                 before = [ln.strip() for ln in txt[:m.start()].splitlines() if ln.strip()]
                 desc = before[-1] if before else ""
-                seg = txt[m.end():found[i + 1].start() if i + 1 < len(found) else len(txt)]
                 races.append({"event": int(m.group(1)), "heat": int(m.group(2)), "race": int(m.group(3)),
-                              "desc": "" if GEN7_SESSION.search(desc) or "Event:" in desc else desc[:80],
-                              "timed": bool(GEN7_TIME.search(seg))})
+                              "desc": "" if GEN7_SESSION.search(desc) or "Event:" in desc else desc[:80]})
             s = GEN7_SESSION.search(txt)
             return {"session": int(s.group(1)) if s else None, "races": races}
         return self._cached("gen7", path, run) or {"session": None, "races": []}
@@ -1308,8 +1101,7 @@ class Gala:
 
     def meet_files(self, n):
         """The session's Meet Manager files by kind: entries, results, final, codes, print."""
-        out = {"entries": [], "results": [], "final": [], "codes": [], "lanesprint": [], "print": [], "sessions": [],
-               "resultspdf": []}
+        out = {"entries": [], "results": [], "final": [], "codes": [], "lanesprint": [], "print": []}
         for f in _ls(self.sdir(n, "meet")):
             if f["dir"]:
                 continue
@@ -1320,7 +1112,7 @@ class Gala:
 
     def meet_wide(self, n, kind):
         """The newest file of a kind in session n's meet folder, else in any session's: (session, file) or
-        (None, None). A meet-wide entries export can serve every session."""
+        (None, None). The empty merge results export (and a meet-wide entries export) is needed once per gala."""
         own = self.meet_files(n)[kind]
         if own and kind != "results":   # the empty results export: always the gala's newest, wherever it is
             return n, own[-1]
@@ -1341,10 +1133,6 @@ class Gala:
         if ext in (".txt", ".csv"):
             return "codes"
         if ext == ".pdf":
-            if self.session_report(path)["sessions"]:
-                return "sessions"
-            if self.results_pdf_session(path):
-                return "resultspdf"
             return "lanesprint" if self.lane_print(path)["events"] else "print"
         if "final" in name:
             return "final"
@@ -1374,9 +1162,6 @@ class Gala:
                 if f:
                     base = self.hy3(os.path.join(self.sdir(m, "meet"), f[-1]["name"]))
                     break
-        plan = self.session_plan()
-        if base and plan:   # the session report says which events each session has, from one entries export
-            return {e: base[e] for e in plan.get(n, []) if e in base}
         if base and self.by_hundreds(base):
             mine = {e: v for e, v in base.items() if e // 100 == n}
             return mine if mine or not own else own
@@ -1403,7 +1188,7 @@ class Gala:
         if ext == ".pdf":
             g = self.gen7(path)
             if g["races"]:
-                return "gen7", "gen7", self.plan_session(g["races"]) or g["session"] or sess, g["races"][0]["event"]
+                return "gen7", "gen7", g["session"] or sess, g["races"][0]["event"]
             txt = self.pdf_text(path)
             if len(re.sub(r"\s+", "", txt)) > 300:      # a generated PDF (e.g. a Meet Manager print), not a scan
                 return self.meet_kind(path), "meet", sess, event
@@ -1421,15 +1206,6 @@ class Gala:
                 return best
             free = [n for n in have if not self.meet_files(n)["entries"]]
             return free[0] if free else (max(have) + 1 if have else 1)
-        if kind == "resultspdf":   # the printed results say their session
-            return self.results_pdf_session(path) or (max(have) if have else 1)
-        if kind == "sessions":   # one per gala: where the earlier one is, else the first session
-            there = [n for n in have if self.meet_files(n)["sessions"]]
-            return there[0] if there else (min(have) if have else 1)
-        if event is not None and kind in ("lanes", "dq", "etd"):
-            for n, evs in self.session_plan().items():
-                if event in evs:
-                    return n
         if kind == "results":   # one per gala: next to the one there is, else the first session
             there = [n for n in have if self.meet_files(n)["results"]]
             return there[0] if there else (min(have) if have else 1)
@@ -1655,33 +1431,6 @@ class Gala:
             shutil.copy2(path, dest)
         else:
             shutil.move(path, dest)
-        # A new entries export replaces the session's earlier one(s): they are kept in meet/.replaced, and every
-        # event is worked out again from the new one (its merge results are compared with the previous ones).
-        if folder == "meet" and self.meet_kind(dest) == "entries":
-            old_dir = os.path.join(dest_dir, ".replaced")
-            backed = []
-            for f in _ls(dest_dir):
-                p = os.path.join(dest_dir, f["name"])
-                if f["dir"] or p == dest or self.meet_kind(p) != "entries":
-                    continue
-                os.makedirs(old_dir, exist_ok=True)
-                shutil.move(p, os.path.join(old_dir, "%s %s" % (time.strftime("%Y%m%d-%H%M%S"), f["name"])))
-                backed.append(f["name"])
-            if backed:
-                note += " (replaces the entries export %s, kept in meet/.replaced)" % ", ".join(backed)
-        if folder == "meet" and self.meet_kind(dest) == "sessions":   # one per gala: the earlier ones are kept aside
-            backed = []
-            for m in self.sessions():
-                d = self.sdir(m, "meet")
-                for f in self.meet_files(m)["sessions"]:
-                    p = os.path.join(d, f["name"])
-                    if p == dest:
-                        continue
-                    os.makedirs(os.path.join(d, ".replaced"), exist_ok=True)
-                    shutil.move(p, os.path.join(d, ".replaced", "%s %s" % (time.strftime("%Y%m%d-%H%M%S"), f["name"])))
-                    backed.append(f["name"])
-            if backed:
-                note += " (replaces the session report %s, kept in meet/.replaced)" % ", ".join(backed)
         self.log("%s → %s%s" % (name, label, note + (" (copied)" if copy else "")), name=name, to=label, kind=kind)
         return label
 
@@ -1911,11 +1660,9 @@ class Gala:
             m = OCR_SLIP.search(o)
             if m:
                 slips_done.setdefault(int(m.group(1)), []).append(o)
-        gen7_by_event, desc, timed = {}, {}, {}
+        gen7_by_event, desc = {}, {}
         for r in races:
             gen7_by_event.setdefault(r["event"], {}).setdefault(r["heat"], r)
-            if r.get("timed", True):   # two or more races with times for one heat: the lane sheets decide
-                timed.setdefault(r["event"], {}).setdefault(r["heat"], set()).add(r["race"])
             if r["desc"]:
                 desc.setdefault(r["event"], r["desc"])
         hand = self.fixes(n)
@@ -1938,9 +1685,7 @@ class Gala:
                     packs.setdefault(e, []).append(s)
         asked = self.state["asked"]
         events = []
-        order = {e: i for i, e in enumerate(self.session_plan().get(n, []))}   # the session report's swim order
-        for e in sorted(set(expected) | set(gen7_by_event) | set(packs) | set(lanes_done),
-                        key=lambda e: (order.get(e, len(order)), e)):
+        for e in sorted(set(expected) | set(gen7_by_event) | set(packs) | set(lanes_done)):
             x = expected.get(e, {})
             heats = x.get("heats") or print_heats.get(e) or max(gen7_by_event.get(e, {0: 0}))
             have = sorted(gen7_by_event.get(e, {}))
@@ -1948,7 +1693,7 @@ class Gala:
             report = next((f for f in reports if f["name"].lower().endswith(".html")
                            and re.search(r"(?i)\bevent\s*0*%d\b" % e, f["name"])), None)
             inputs = [(p["name"], p["mtime"]) for p in pk] + [(r["file"], r["mtime"]) for r in races if r["event"] == e]
-            # The merge results need the session's entries export (only that, from gala-ocr 1.6.10);
+            # The merge results need the session's entries export and Meet Manager's empty merge results export;
             # when they arrive after the event was done, the event is asked again (they are part of its inputs).
             seeded = (x.get("heats") or 0) > 0
             merge_inputs = []
@@ -1956,7 +1701,7 @@ class Gala:
                 f_ = self.meet_wide(n, kind_)[1]
                 if f_:
                     merge_inputs.append((f_["name"], f_["mtime"]))
-            can_merge = bool(self.meet_wide(n, "entries")[1])   # the entries export is enough (merge_results 1.6.10+)
+            can_merge = len(merge_inputs) == 2
             if can_merge:
                 inputs = inputs + merge_inputs
             ev_rx = re.compile(r"(?i)\bevent\s*0*%d\b" % e)
@@ -1970,11 +1715,9 @@ class Gala:
                 fixes = self._cached("qf", os.path.join(self.sdir(n, "reports"), qf_file["name"]), _read_fixes)
                 tf = os.path.join(self.sdir(n, "reports"), "Event %02d times.json" % e)
                 tmap = self._cached("times", tf, _read_times) if os.path.exists(tf) else None
-                # Only what is flagged now: a check the re-check or a regenerate settled (or that is no longer a Quick
-                # OCR fix) leaves the list, ticked or not. The history is still kept in state.json.
                 fixes = [dict(f, row=self.sheet_row(n, e, f["heat"], f["lane"], ocr),
                               times=(tmap or {}).get("%s.%s" % (f["heat"], f["lane"])) or f.get("times"))
-                         for f in self.qf_history(n, e, fixes or []) if not f.get("cleared")]
+                         for f in self.qf_history(n, e, fixes or [])]
                 # Times for every swim (TP, PB...) come from a check run by the portal: run one if there are none yet.
                 if tmap is None and fixes and (n, e) not in self.rechecks and self.plugin_script("audit_report.py") \
                         and lanes_done.get(e):
@@ -1984,16 +1727,6 @@ class Gala:
                         pass
             ns = self.state.get("notSwum", {}).get("S%d:e%d" % (n, e)) or {}
             not_swum = [h for h in ns.get("heats", []) if h not in have]
-            hand_t = self.state["ticks"].get("S%d:e%d:handtimes" % (n, e))   # timed by hand only: no Gen7 race needed
-            for k_, f_ in hand.items():   # a heat swum in another event's heat ("timedIn"): that heat's race counts
-                m_ = re.fullmatch(r"%d-(\d+)-\d+" % e, k_)
-                t_ = re.fullmatch(r"(\d+)-(\d+)", str((f_ or {}).get("timedIn") or ""))
-                if m_ and t_ and int(t_.group(2)) in gen7_by_event.get(int(t_.group(1)), {}):
-                    gen7_by_event.setdefault(e, {}).setdefault(int(m_.group(1)), gen7_by_event[int(t_.group(1))][int(t_.group(2))])
-            have = sorted(gen7_by_event.get(e, {}))
-            if hand_t:
-                not_swum = sorted(set(not_swum) | {h for h in range(1, heats + 1) if h not in have})
-                inputs = inputs + [("hand times only", hand_t.get("at", 0))]
             if not_swum:   # confirmed on the checklist: part of what the event is audited from
                 inputs = inputs + [("not swum %s" % ",".join(map(str, not_swum)), ns.get("at", 0))]
             sig = hashlib.sha1(json.dumps(sorted(inputs)).encode()).hexdigest()[:12]
@@ -2015,26 +1748,19 @@ class Gala:
                 status = "transcribed"
             else:
                 status = "waiting"
-            confirm = self.confirmations(n, e, fixes or []) if read else None
-            if confirm and not confirm["complete"] and status in ("audited", "changed", "transcribed"):
-                status = "confirm"
             events.append({"event": e, "desc": desc.get(e, ""), "heats": heats, "gen7": have,
                            "gen7Missing": [h for h in range(1, heats + 1) if h not in have and h not in not_swum],
-                           "notSwum": [] if hand_t else not_swum, "notSwumBy": ns.get("by") if not_swum and not hand_t else None,
-                           "handTimes": bool(hand_t),
-                           "multiRaces": {str(h): sorted(v) for h, v in sorted(timed.get(e, {}).items()) if len(v) > 1},
+                           "notSwum": not_swum, "notSwumBy": ns.get("by") if not_swum else None,
                            "expected": bool(x), "lanes": len(x.get("lanes", [])) or len(print_lanes.get(e, ())) or None,
                            "packs": [p["name"] for p in pk], "printed": printed.get(e, []), "ocrLanes": len(lanes_done.get(e, ())),
                            "report": report["name"] if report else None, "ready": ready, "sig": sig,
                            "status": status, "asked": a, "read": read, "packSig": pack_sig, "run": job or None,
                            "computed": self.state.get("computed", {}).get("S%d:e%d:run" % (n, e)), "merge": merge_file, "mergeAt": merge_f["mtime"] if merge_f else None,
                            "canMerge": can_merge,
-                           "seeded": seeded, "fixes": fixes, "confirm": confirm, "recheck": self.rechecks.get((n, e)), "dqSlips": len(slips_done.get(e, [])),
+                           "seeded": seeded, "fixes": fixes, "recheck": self.rechecks.get((n, e)), "dqSlips": len(slips_done.get(e, [])),
                            "fixesFile": qf_file["name"][:-5] + ".html" if qf_file else None,
                            "handFixes": {k.split("-", 1)[1].replace("-", "."): v for k, v in hand.items()
-                                         if k.startswith("%d-" % e) and k.count("-") == 2},
-                           "racePicks": {k.split("-")[1]: v.get("race") for k, v in hand.items()
-                                         if k.startswith("%d-" % e) and k.count("-") == 1}})
+                                         if k.startswith("%d-" % e)}})
         merged = [f["name"] for f in sorted(reports, key=lambda f: f["mtime"])
                   if f["name"].lower().endswith(".hy3") and not re.search(r"(?i)\bevent\b", f["name"])]
         finals = [f["name"] for f in reports if f["name"].lower().endswith(".html") and "final" in f["name"].lower()]
@@ -2046,11 +1772,6 @@ class Gala:
                 "template": "sessions/S%d/meet/%s" % (tm, tf["name"]) if tf else None,
                 "templateName": tf["name"] if tf else None, "templateSession": tm,
                 "entriesFile": "sessions/S%d/meet/%s" % (em, ef["name"]) if ef else None,
-                "entriesName": ef["name"] if ef else None, "entriesSession": em,
-                "sessionsFile": ("sessions/S%d/meet/%s" % (self.session_file()[0], self.session_file()[1]["name"])) if self.session_file()[1] else None,
-                "sessionsName": self.session_file()[1]["name"] if self.session_file()[1] else None,
-                "sessionsSession": self.session_file()[0],
-                "sessionName": next((x["name"] for x in self._plan_details() if x["n"] == n), ""),
                 "jobs": {k: self.jobs.get("S%d:%s" % (n, k)) for k in ("merge", "final", "etd") if self.jobs.get("S%d:%s" % (n, k))},
                 "expected": {"events": len(expected), "heats": sum(e["heats"] for e in events if e["expected"])},
                 "races": len(races), "scans": scans, "events": events, "merged": merged, "finalReports": finals,
@@ -2191,12 +1912,12 @@ class Gala:
                         % (self.P(n, "scans", name), ocr))
             return None
         if kind == "merge":
-            if not s["entriesFile"]:
+            if not s["template"] or not s["entriesFile"]:
                 return None
-            ent, res = "data/" + s["entriesFile"], "-"
+            ent, res = "data/" + s["entriesFile"], "data/" + s["template"]
             return ("Session %d: write the whole session's merge results for Meet Manager" % n,
                     "Every event of session %d is audited. Write one merge results file for the whole session from "
-                    "RESULTS `%s` (no merge results export: the entries export alone) and the entries `%s`.\n\n"
+                    "Meet Manager's empty merge results export `%s` and the entries `%s`.\n\n"
                     "1. Check every event of the session has been transcribed and audited and every DQ slip has a code "
                     "(`%s/dq-codes.json`); list anything missing.\n"
                     "2. Write the merge results with the **gala-audit** skill (unzip the entries' Hfile*.hy3 into a temp "
@@ -2218,7 +1939,7 @@ class Gala:
             ev = next((x for x in s["events"] if x["event"] == e), None)
             if not ev or not ev["canMerge"] or not ev["ocrLanes"]:
                 return None
-            ent, tpl = "data/" + s["entriesFile"], "-"
+            ent, tpl = "data/" + s["entriesFile"], "data/" + s["template"]
             mfile = "%s/Event %02d merge results %s.hy3" % (rep, e, STAMP)
             unread = [x["name"] for x in s["scans"] if x["kind"] == "dq" and x["pages"] and x["done"] < x["pages"]]
             codes = "%s/dq-codes.json" % ocr
@@ -2333,14 +2054,6 @@ class Gala:
         own = self.meet_files(n)["codes"]
         if codes and own:
             out += ["--codes", os.path.join(self.sdir(n, "meet"), own[-1]["name"])]
-        hand = sorted(int(m.group(1)) for k in self.state["ticks"]
-                      for m in [re.fullmatch(r"S%d:e(\d+):handtimes" % n, k)] if m)
-        if hand:   # events timed by hand only (gala-ocr 1.6.10+)
-            out += ["--hand-times", ",".join(map(str, hand))]
-        if "S%d:watchrule" % n in self.state["ticks"]:
-            # A session whose results were published with the rule before gala-ocr 1.6.13: the SW median overrides
-            # TP when TP and PB agree with each other but not with the watches. Set by ticking S<n>:watchrule.
-            out += ["--watches-over-pad"]
         return out
 
     @staticmethod
@@ -2432,7 +2145,7 @@ class Gala:
                                                            if k in {f["name"] for f in slips})]] \
             + [[k, [[f["name"], f["mtime"]] for f in [self.meet_wide(n, k)[1]] if f]] for k in ("entries", "results")] \
             + [["codes", [[f["name"], f["mtime"]] for f in meet["codes"][-1:]]]] \
-            + [["notSwum", ev.get("notSwum") or []]] + [["confirmed", self.confirm_digest(n, e)]]
+            + [["notSwum", ev.get("notSwum") or []]]
         return {"complete": not missing, "missing": missing, "read": read, "uncoded": uncoded, "ev": ev,
                 "sig": hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]}
 
@@ -2471,54 +2184,26 @@ class Gala:
                     return False, "Event %d: %d problem%s in the transcription files; Claude was asked to fix them" % (
                         e, len(bad), "" if len(bad) == 1 else "s")
             mfile = None
-            ev_rx = re.compile(r"(?i)\bevent\s*0*%d\b" % e)
-            prev = max((f for f in _ls(rep) if f["name"].lower().endswith(".hy3") and "merge results" in f["name"].lower()
-                        and ev_rx.search(f["name"])), key=lambda f: f["mtime"], default=None)
-            cf = self.confirmations(n, e)
-            final = bool(cf and cf["complete"])   # confirmed: the merge results and audit are written
-            out_dir = rep if final else tmp
             if ev["canMerge"] and merge:
                 ent = self._entries_hy3(n, tmp)
-                tpl = "-"   # entries export only: an empty merge results export is no longer used
-                mfile = os.path.join(out_dir, "Event %02d merge results %s.hy3" % (e, time.strftime("%Y-%m-%d_%H%M")))
-                ok, out = self._run_script([merge, ocr, gen7, ent, tpl, mfile, "--events", str(e), "--not-entered",
-                                            os.path.join(rep, "Event %02d not entered.json" % e)] + self._script_opts(n))
+                tpl = self.meet_path(n, "results")
+                mfile = os.path.join(rep, "Event %02d merge results %s.hy3" % (e, time.strftime("%Y-%m-%d_%H%M")))
+                ok, out = self._run_script([merge, ocr, gen7, ent, tpl, mfile, "--events", str(e)] + self._script_opts(n))
                 if not ok:
                     return False, "event %d merge results: %s" % (e, out.splitlines()[-1] if out else "failed")
-                if final:
-                    notes.append("merge results %s" % os.path.basename(mfile))
-                if final and prev and prev["name"] != os.path.basename(mfile):
-                    changes = merge_changes(os.path.join(rep, prev["name"]), mfile)
-                    if changes:
-                        rpt = os.path.join(rep, "Event %02d merge changes %s.txt" % (e, time.strftime("%Y-%m-%d_%H%M")))
-                        with open(rpt, "w", encoding="utf-8") as fh:
-                            fh.write("Event %d: %s compared with %s\n\n%s\n" % (e, os.path.basename(mfile), prev["name"],
-                                                                               "\n".join(changes)))
-                        notes.append("%d result%s differ from the previous merge results (see %s)" % (
-                            len(changes), "" if len(changes) == 1 else "s", os.path.basename(rpt)))
-                    else:
-                        notes.append("no results changed from the previous merge results")
+                notes.append("merge results %s" % os.path.basename(mfile))
             else:
-                notes.append("no merge results yet (needs the entries export)")
-            cfj = os.path.join(tmp, "confirmations.json")
-            with open(cfj, "w", encoding="utf-8") as fh:
-                json.dump([self.confirm_report(n, e)], fh)
-            cmd = [audit, ocr, gen7, os.path.join(out_dir, "Event %02d audit.html" % e), "--events", str(e),
-                   "--scans", scans if final else tmp, "--confirmations", cfj,
+                notes.append("no merge results yet (needs the entries export and the empty merge results export)")
+            cmd = [audit, ocr, gen7, os.path.join(rep, "Event %02d audit.html" % e), "--events", str(e), "--scans", scans,
                    "--quick-fixes", os.path.join(rep, "Event %02d quick fixes.html" % e),
-                   "--times", os.path.join(rep, "Event %02d times.json" % e),
-                   "--dqs", os.path.join(rep, "Event %02d dqs.json" % e), "--ocr-fixes",
-                   "--checks", os.path.join(rep, "Event %02d checks.json" % e)] + (["--merge", mfile] if mfile else [])
+                   "--times", os.path.join(rep, "Event %02d times.json" % e)] + (["--merge", mfile] if mfile else [])
             ok, out = self._run_script(cmd + self._script_opts(n))
             if not ok:
                 return False, "event %d audit: %s" % (e, out.splitlines()[-1] if out else "failed")
             m = re.search(r"(\d+) swims? in Quick Fix", out)
             qf = int(m.group(1)) if m else None
-            notes.append("%s quick OCR fix%s" % (qf, "" if qf == 1 else "es") if qf is not None else "quick fixes written")
-            if not final:
-                notes.append("the merge results and audit are written once its times and DQs are confirmed")
+            notes.append("%s quick fix%s" % (qf, "" if qf == 1 else "es") if qf is not None else "quick fixes written")
             self.rechecks.pop((n, e), None)
-            self.ask_race(n, e)
             self.compute_session_report(n)
             if inp["uncoded"]:
                 notes.append("%d DQ slip%s without a code (Claude was asked)" % (len(inp["uncoded"]), "" if len(inp["uncoded"]) == 1 else "s"))
@@ -2537,16 +2222,8 @@ class Gala:
         if not done:
             return False
         out = os.path.join(self.sdir(n, "reports"), "Session %d audit.html" % n)
-        tmp = tempfile.mkdtemp(prefix="gala-session-")
-        try:
-            cfj = os.path.join(tmp, "confirmations.json")
-            with open(cfj, "w", encoding="utf-8") as fh:
-                json.dump([self.confirm_report(n, int(x)) for x in done.split(",")], fh)
-            ok, msg = self._run_script([audit, self.sdir(n, "ocr"), self.sdir(n, "gen7"), out, "--events", done,
-                                        "--scans", self.sdir(n, "scans"), "--confirmations", cfj, "--ocr-fixes"]
-                                       + self._script_opts(n))
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+        ok, msg = self._run_script([audit, self.sdir(n, "ocr"), self.sdir(n, "gen7"), out, "--events", done,
+                                    "--scans", self.sdir(n, "scans")] + self._script_opts(n))
         if not ok:
             self.log("Session %d report: %s" % (n, msg.splitlines()[-1] if msg else "failed"))
         return ok
@@ -2554,8 +2231,8 @@ class Gala:
     def compute_session(self, n, who="portal", why=""):
         """The session's merge results (every event) and the session audit with its Quick Fix list."""
         s = self.session(n)
-        if not s["entriesFile"]:
-            raise ValueError("needs the entries export")
+        if not s["template"] or not s["entriesFile"]:
+            raise ValueError("needs the entries export and Meet Manager's empty merge results export")
         self._start("S%d:merge" % n, self._compute_session, (n,), who, why, self._session_sig(n, s))
 
     def _session_sig(self, n, s):
@@ -2569,7 +2246,7 @@ class Gala:
         tmp = tempfile.mkdtemp(prefix="gala-run-")
         try:
             ent = self._entries_hy3(n, tmp)
-            tpl = "-"   # entries export only: an empty merge results export is no longer used
+            tpl = self.meet_path(n, "results")
             out = os.path.join(rep, "Merge Meet Results-S%d-audit %s.hy3" % (n, time.strftime("%Y-%m-%d_%H%M")))
             ok, msg = self._run_script([self.find_script("merge_results.py"), ocr, gen7, ent, tpl, out] + self._script_opts(n))
             if not ok:
@@ -2590,13 +2267,8 @@ class Gala:
         s = self.session(n)
         if not s["meet"]["final"] or not s["merged"]:
             raise ValueError("needs Meet Manager's final export and the session's merge results")
-        sig = self._final_sig(s)
+        sig = hashlib.sha1(json.dumps([s["meet"]["final"][-1], s["merged"][-1]]).encode()).hexdigest()[:16]
         self._start("S%d:final" % n, self._compute_final, (n,), who, why, sig)
-
-    @staticmethod
-    def _final_sig(s):
-        return hashlib.sha1(json.dumps([s["meet"]["final"][-1], s["merged"][-1]]
-                                       + s["meet"].get("resultspdf", [])[-1:]).encode()).hexdigest()[:16]
 
     def _compute_final(self, n):
         s = self.session(n)
@@ -2606,8 +2278,6 @@ class Gala:
                os.path.join(rep, "Session %d final audit.html" % n)]
         if os.path.exists(os.path.join(rep, "Session %d quick fixes.json" % n)):
             cmd += ["--quick-fixes", os.path.join(rep, "Session %d quick fixes.json" % n)]
-        if s["meet"].get("resultspdf"):   # Meet Manager's printed results: the Results exceptions section
-            cmd += ["--results", os.path.join(self.sdir(n, "meet"), s["meet"]["resultspdf"][-1])]
         ok, msg = self._run_script(cmd + self._script_opts(n, fixes=False))
         last = next((ln for ln in reversed(msg.splitlines()) if ln.strip() and not ln.startswith("Wrote")), "") if msg else ""
         return ok, ("Session %d final audit written by the portal (Session %d final audit.html)%s" % (n, n, ": " + last if last else "")
@@ -2647,46 +2317,6 @@ class Gala:
             self.state["asked"][key]["sig"] = sig
             self.save()
 
-    def ask_race(self, n, e):
-        """Heats of the event with two or more Gen7 races with times that the lane sheets couldn't settle (the audit
-        put them in Quick Fix, "Several Gen7 races ..."): ask on the board which race each one is, once per set of
-        heats and races. The question is gala-claude's (so it hears the reply and records the race as a fix
-        "<event>-<heat>": {"race": N}), to anyone."""
-        heats = {}
-        for name in ("Event %02d quick fixes.json" % e, "Event %02d checks.json" % e):   # checks.json: gala-ocr 1.6.15+
-            qf = os.path.join(self.sdir(n, "reports"), name)
-            if not os.path.exists(qf):
-                continue
-            try:
-                for r in json.load(open(qf, encoding="utf-8")):
-                    for c in r.get("checks", []):
-                        if c.startswith("Several Gen7 races"):
-                            heats.setdefault(str(r["heat"]), c)
-            except (OSError, ValueError, TypeError, KeyError):
-                return
-        key = "S%d:races:%d" % (n, e)
-        prev = self.state["asked"].get(key)
-        if not heats:
-            return
-        sig = hashlib.sha1(json.dumps(heats, sort_keys=True).encode()).hexdigest()[:12]
-        if prev and prev.get("sig") == sig:
-            return
-        lines = ["- **Heat %s:** %s" % (h, c.split(": ", 1)[1] if ": " in c else c) for h, c in sorted(heats.items(), key=lambda x: int(x[0]))]
-        body = ("Gen7 has more than one race **with times** for %s of event %d, and the lane sheets don't show which race is "
-                "the heat:\n\n%s\n\nUntil it is settled the latest race is used, and every lane of %s is in "
-                "**Other checks** in the confirmations of event %d (Session %d Checklist).%.0s\n\n"
-                "**Which race is each heat?** Reply with the race number (or say how the heat was swum, e.g. a re-swim of "
-                "some lanes). gala-claude records it and the event is worked out again."
-                % ("heat " + next(iter(heats)) if len(heats) == 1 else "heats " + ", ".join(sorted(heats, key=int)), e,
-                   "\n".join(lines), "that heat" if len(heats) == 1 else "those heats", e, n, e))
-        title = "Session %d · Event %d: which Gen7 race is %s?" % (
-            n, e, "heat " + next(iter(heats)) if len(heats) == 1 else "heats " + ", ".join(sorted(heats, key=int)))
-        with self.lock:
-            row = self.store.post(title, body, CLAUDE_WHO, "anyone")
-            self.state["asked"][key] = {"ts": time.time(), "qid": row["id"], "sig": sig, "by": "portal"}
-            self.save()
-        self.log("Asked on the board: %s (question %d)" % (title, row["id"]), qid=row["id"])
-
     def ask_fix_transcription(self, n, e, problems):
         key = "S%d:fixocr:%d" % (n, e)
         sig = hashlib.sha1(json.dumps(sorted(problems)).encode()).hexdigest()[:12]
@@ -2705,6 +2335,8 @@ class Gala:
         lines = []
         if not s["entriesFile"]:
             lines.append("No entries export yet.")
+        if not s["template"]:
+            lines.append("No empty merge results export yet (one for the whole gala; needed for the merge results).")
         if not s["lanePrints"]:
             lines.append("No printed lane sheets yet.")
         for ev in s["events"]:
@@ -2752,13 +2384,13 @@ class Gala:
                         threading.Thread(target=self.compute_session_report, args=(n,), daemon=True).start()
             all_done = s["events"] and all(e["status"] == "audited" and (done.get("S%d:e%d:run" % (n, e["event"])) or {}).get("ok")
                                            for e in s["events"])
-            if all_done and s["entriesFile"]:
+            if all_done and s["template"] and s["entriesFile"]:
                 k = "S%d:merge" % n
                 if (done.get(k) or {}).get("sig") != self._session_sig(n, s) and self._job(k).get("state") != "running":
                     self.compute_session(n, "portal", "every event done")
             if s["meet"]["final"] and s["merged"]:
                 k = "S%d:final" % n
-                sig = self._final_sig(s)
+                sig = hashlib.sha1(json.dumps([s["meet"]["final"][-1], s["merged"][-1]]).encode()).hexdigest()[:16]
                 if (done.get(k) or {}).get("sig") != sig and self._job(k).get("state") != "running":
                     self.compute_final(n, "portal", "final export in")
 
@@ -2827,8 +2459,6 @@ class Gala:
                 if not getattr(self, "_refiled", False):
                     self._step("checking files are in the right folders", self.refile)
                     self._refiled = True
-                self._step("making the sessions in the session report", self.ensure_plan_sessions)
-                self._step("moving Gen7 races to the session the session report gives", self.refile_gen7)
                 self._step("setting aside Gen7 races not in the entries", self.ignore_strays)
                 self._step("deciding what to ask Claude", self.auto_ask)
                 self._step("starting the merge results and audits", self.auto_compute)
@@ -2997,25 +2627,6 @@ class Gala:
     def set_fix(self, n, e, h, ln, fix, who):
         if n not in self.sessions():
             raise ValueError("no such session")
-        if not ln and "race" in fix:   # the Gen7 race chosen for a whole heat: {"<event>-<heat>": {"race": N}}
-            race = str(fix.get("race") or "").strip()
-            if race and not race.isdigit():
-                raise ValueError("the race must be a Gen7 race number")
-            key = "%d-%d" % (int(e), int(h))
-            with self.lock:
-                d = self.fixes(n)
-                if race:
-                    d[key] = {"race": int(race), "note": str(fix.get("note") or "").strip()[:300],
-                              "by": str(who or "someone")[:60], "at": time.time()}
-                else:
-                    d.pop(key, None)
-                tmp = self.fixes_file(n) + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(d, f, indent=1, sort_keys=True)
-                os.replace(tmp, self.fixes_file(n))
-            self.log("Session %d event %d heat %d: %s" % (n, int(e), int(h), "Gen7 race %s chosen" % race if race
-                                                          else "the race chosen for it cleared"))
-            return
         status = str(fix.get("status") or "").upper()
         t = str(fix.get("time") or "").strip()
         code = str(fix.get("code") or "").strip()[:6]
@@ -3041,16 +2652,10 @@ class Gala:
         swimmer = ({"id": str(sw.get("id") or "")[:12], "name": str(sw.get("name") or "")[:80]}
                    if sw and sw.get("name") else None)
         add = bool(fix.get("add")) and bool(swimmer)
-        timed_in = re.sub(r"\s+", "", str(fix.get("timedIn") or ""))
-        if timed_in and not re.fullmatch(r"\d{1,4}-\d{1,3}", timed_in):
-            raise ValueError("'timed in' must be an event and heat, like 8-1")
-        swims_event = str(fix.get("swimsEvent") or "").strip()
-        if swims_event and (not swims_event.isdigit() or int(swims_event) == int(e)):
-            raise ValueError("'counts for event' must be another event's number")
         key = "%d-%d-%d" % (int(e), int(h), int(ln))
         with self.lock:
             d = self.fixes(n)
-            if not (status or t or note or watches or swimmer or swims_event or timed_in):
+            if not (status or t or note or watches or swimmer):
                 d.pop(key, None)
                 text = "cleared"
             else:
@@ -3062,16 +2667,10 @@ class Gala:
                     d[key]["swimmer"] = swimmer
                 if add:
                     d[key]["add"] = True   # put the swim in the merge file for this swimmer (plugin 1.6.4+)
-                if swims_event:
-                    d[key]["swimsEvent"] = int(swims_event)   # the swim counts for the swimmer's entry in that event
-                if timed_in:
-                    d[key]["timedIn"] = timed_in   # timed in that event-heat's Gen7 race
                 text = ", ".join(x for x in (status and {"OK": "swam", "NS": "no-show", "DQ": "DQ " + code}[status],
                                              t, ", ".join("timer %s %s" % (c, w.get("time") or "accepted")
                                                           for c, w in watches.items()),
-                                             swimmer and "swimmer " + swimmer["name"],
-                                             swims_event and "counts for event " + swims_event,
-                                             timed_in and "timed in " + timed_in, note and "note") if x)
+                                             swimmer and "swimmer " + swimmer["name"], note and "note") if x)
             tmp = self.fixes_file(n) + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(d, f, indent=1, sort_keys=True)
@@ -3118,12 +2717,14 @@ class Gala:
         tmp = tempfile.mkdtemp(prefix="gala-recheck-")
         cmd = [sys.executable, "-I", script, self.sdir(n, "ocr"), self.sdir(n, "gen7"), os.path.join(tmp, "audit.html"),
                "--events", str(e), "--scans", tmp, "--quick-fixes", qf,
-               "--times", os.path.join(rep, "Event %02d times.json" % e),
-               "--dqs", os.path.join(rep, "Event %02d dqs.json" % e), "--ocr-fixes",
-               "--checks", os.path.join(rep, "Event %02d checks.json" % e)]
+               "--times", os.path.join(rep, "Event %02d times.json" % e)]
         if ev.get("merge"):
             cmd += ["--merge", os.path.join(rep, ev["merge"])]
-        cmd += self._script_opts(n)
+        if os.path.exists(self.fixes_file(n)):
+            cmd += ["--fixes", self.fixes_file(n)]
+        own = self.meet_files(n)["codes"]
+        if own:
+            cmd += ["--codes", os.path.join(self.sdir(n, "meet"), own[-1]["name"])]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
             ok = r.returncode == 0
@@ -3135,8 +2736,6 @@ class Gala:
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         self.rechecks[key] = {"state": "done" if ok else "failed", "at": time.time(), "by": who, "msg": msg[-300:]}
-        if ok:
-            self.ask_race(n, e)
         self.log("Session %d event %d re-checked%s: %s" % (n, e, " by " + who if who else "", msg[-200:] if msg else
                                                           ("done" if ok else "failed")))
 
@@ -3506,489 +3105,11 @@ class Gala:
                          stdin=subprocess.DEVNULL, start_new_session=True)
         self.log("Update started by %s; the portal restarts in a minute" % who)
 
-    # ---------------------------------------------------------------- confirmations (after the Quick OCR Fixes)
-    # Once an event's Quick OCR Fixes are all ticked, its DQs and its times are confirmed before its merge results and
-    # audit are written. Every swim with a time falls in one of CONFIRM_SECTIONS by how TP, PB and the SW median agree
-    # (within CONFIRM_TOL). In a section with options each swim is confirmed on its own: the value picked is its final
-    # time (a reason is needed for any but the first option); a pick that differs from the audit's final time is put in
-    # fixes.json as the swim's time. A section is ticked once all its swims are confirmed. DQs are confirmed (the code
-    # can be changed) or withdrawn with a reason. Kept in state.json: confirm["S<n>:e<e>"] = {"lines": {"H.L": {pick,
-    # reason, value, snap, by, at}}, "dq": {"H.L": {action, code, reason, orig, by, at}}, "digest": {section: digest}};
-    # the section ticks are ordinary checklist ticks, S<n>:e<e>:cf:<section>.
-    def _confirm_rows(self, n, e):
-        rep = self.sdir(n, "reports")
-        tf, df = os.path.join(rep, "Event %02d times.json" % e), os.path.join(rep, "Event %02d dqs.json" % e)
-
-        def lst(p):
-            try:
-                with open(p, encoding="utf-8") as f:
-                    d = json.load(f)
-                return [x for x in d if isinstance(x, dict)] if isinstance(d, list) else []
-            except (OSError, ValueError):
-                return []
-        times = self._cached("cf-times", tf, lst) if os.path.exists(tf) else None
-        dqs = self._cached("cf-dqs", df, lst) if os.path.exists(df) else None
-        cf = os.path.join(rep, "Event %02d checks.json" % e)
-        checks = self._cached("cf-checks", cf, lst) if os.path.exists(cf) else []
-        nf = os.path.join(rep, "Event %02d not entered.json" % e)   # merge_results --not-entered (gala-ocr 1.6.15+)
-        checks = checks + [dict(x, notEntered=True) for x in (self._cached("cf-notentered", nf, lst) if os.path.exists(nf) else [])]
-        return times, dqs, checks
-
-    def confirmations(self, n, e, qf=None):
-        """Event e's confirmations for the Checklist: {ready, complete, sections: [...], dq: {...}}, or None before the
-        portal has worked the event out (no times file yet). qf: the event's quick fixes (qf_history) if known."""
-        times, dqs, checks = self._confirm_rows(n, e)
-        not_entered = [x for x in checks if x.get("notEntered")]
-        checks = [x for x in checks if not x.get("notEntered")]
-        if times is None:
-            return None
-        if qf is None:
-            qp = os.path.join(self.sdir(n, "reports"), "Event %02d quick fixes.json" % e)
-            qf = self.qf_history(n, e, self._cached("qf", qp, _read_fixes) or []) if os.path.exists(qp) else []
-        ticks = self.state["ticks"]
-        ready = all(f.get("cleared") or ("S%d:e%d:qf:%s.%s" % (n, e, f["heat"], f["lane"])) in ticks for f in qf)
-        st = self.state.get("confirm", {}).get("S%d:e%d" % (n, e), {})
-        lines, decided, digests = st.get("lines", {}), st.get("dq", {}), st.get("digest", {})
-        watch = "S%d:watchrule" % n in ticks
-        by_sec = {k: [] for k, *_ in CONFIRM_SECTIONS}
-        no_swim = {k for k, v in (st.get("entries") or {}).items() if v.get("action") == "noswim"}
-        for r in times:
-            if r.get("ns") or "%s.%s" % (r.get("heat"), r.get("lane")) in no_swim:   # a no-show, or marked as no swim
-                continue
-            tp, pb, med = _hund(r.get("tp")), _hund(r.get("pb")), _hund(r.get("median"))
-            cat = confirm_category(tp, pb, med, sw=[_hund(w.get("time")) for w in r.get("sw") or []])
-            if not cat:
-                continue
-            k = "%s.%s" % (r.get("heat"), r.get("lane"))
-            # the SW median to hundredths, as the final time takes it (an even count's thousandths dropped)
-            vals = {"tp": r.get("tp") or "", "pb": r.get("pb") or "",
-                    "sw": re.sub(r"(\.\d\d)\d+$", r"\1", str(r.get("median") or ""))}
-            sec = next(x for x in CONFIRM_SECTIONS if x[0] == cat)
-            opts = [o for o in sec[3] if vals[o]]
-            default = opts[0] if opts else sec[4]
-            snap = "%s|%s|%s|%s" % (vals["tp"], vals["pb"], vals["sw"], cat)
-            ln = lines.get(k) or {}
-            row = {"h": r.get("heat"), "l": r.get("lane"), "name": r.get("name") or "", "tp": vals["tp"],
-                   "pb": vals["pb"], "med": vals["sw"], "final": r.get("final") or "", "dq": bool(r.get("dq")),
-                   "doubt": bool(r.get("doubt")),
-                   "sw": [[w.get("column"), w.get("time") or "", w.get("written") or "", w.get("confidence") or ""]
-                          for w in r.get("sw") or []],
-                   "opts": opts, "default": default, "override": cat in OVERRIDE}
-            if opts and ln:
-                row.update(pick=ln.get("pick"), reason=ln.get("reason") or "", by=ln.get("by"), at=ln.get("at"),
-                           stale=ln.get("snap") != snap, all=bool(ln.get("all")),
-                           value=ln.get("value") or "", watches=ln.get("watches"))
-            elif opts and cat in AUTO_CONFIRM:   # confirmed with the default until another pick is made
-                row.update(pick=default, auto=True)
-            by_sec[cat].append(row)
-        sections = []
-        complete = ready
-        for key, title, what, options, show in CONFIRM_SECTIONS:
-            rows = sorted(by_sec[key], key=lambda x: (int(x["l"] or 0), int(x["h"] or 0)))   # by lane, then heat
-            digest = hashlib.sha1(json.dumps([[x["h"], x["l"], x["tp"], x["pb"], x["med"]] for x in rows]).encode()).hexdigest()[:12]
-            confirmed = sum(1 for x in rows if x.get("pick") and not x.get("stale")) if options else len(rows)
-            can = bool(rows) and confirmed == len(rows)
-            tick = ticks.get("S%d:e%d:cf:%s" % (n, e, key))
-            done = not rows or bool(tick and can and digests.get(key) == digest)
-            complete = complete and done
-            sections.append({"key": key, "title": title, "what": what, "options": options, "show": show,
-                             "count": len(rows), "confirmed": confirmed, "rows": rows, "tick": tick, "can": can,
-                             "done": done, "changed": bool(tick and not done)})
-        dq_rows = []
-        for d in dqs or []:
-            k = "%s.%s" % (d.get("heat"), d.get("lane"))
-            dc = decided.get(k) or {}
-            stale = bool(dc) and dc.get("orig", "") != (d.get("code") or "")
-            dq_rows.append({"h": d.get("heat"), "l": d.get("lane"), "name": d.get("name") or "",
-                            "infraction": d.get("infraction") or "", "back": d.get("back") or "",
-                            "code": d.get("code") or "", "codeText": d.get("codeText") or "", "codeNote": d.get("codeNote") or "",
-                            "source": d.get("source") or "", "scan": d.get("scan") or "", "page": d.get("page"),
-                            "findings": d.get("findings") or [], "action": dc.get("action") if dc and not stale else None,
-                            "newCode": dc.get("code") or "", "reason": dc.get("reason") or "", "by": dc.get("by"),
-                            "at": dc.get("at"), "stale": stale})
-        dq_rows.sort(key=lambda x: (int(x["h"] or 0), int(x["l"] or 0)))   # by heat, then lane
-        digest = hashlib.sha1(json.dumps([[x["h"], x["l"], x["code"]] for x in dq_rows]).encode()).hexdigest()[:12]
-        decided_n = sum(1 for x in dq_rows if x["action"])
-        dq_tick = ticks.get("S%d:e%d:cf:dq" % (n, e))
-        can = bool(dq_rows) and decided_n == len(dq_rows)
-        dq_done = not dq_rows or bool(dq_tick and can and digests.get("dq") == digest)
-        complete = complete and dq_done
-        # Other checks: what isn't about the reading (a scratch that swam, several Gen7 races for a heat, the lane
-        # sheet and Gen7 disagreeing on a lane): kept as it is, or the result changed with a reason.
-        others = st.get("other", {})
-        ck_rows = []
-        for x in checks:
-            k = "%s.%s" % (x.get("heat"), x.get("lane"))
-            dc = others.get(k) or {}
-            snap = " | ".join(str(c) for c in x.get("checks") or [])
-            stale = bool(dc) and dc.get("snap") != snap
-            t = x.get("times") or {}
-            ck_rows.append({"h": x.get("heat"), "l": x.get("lane"), "name": x.get("name") or "", "checks": x.get("checks") or [],
-                            "inFile": x.get("inFile") or "", "tp": t.get("tp") or "", "pb": t.get("pb") or "",
-                            "med": re.sub(r"(\.\d\d)\d+$", r"\1", str(t.get("median") or "")), "final": t.get("final") or "",
-                            "scans": x.get("scans") or [],
-                            "action": dc.get("action") if dc and not stale else None, "status": dc.get("status") or "",
-                            "time": dc.get("time") or "", "code": dc.get("code") or "", "reason": dc.get("reason") or "",
-                            "by": dc.get("by"), "at": dc.get("at"), "stale": stale})
-        ck_rows.sort(key=lambda x: (int(x["h"] or 0), int(x["l"] or 0)))
-        ck_digest = hashlib.sha1(json.dumps([[x["h"], x["l"], x["checks"]] for x in ck_rows]).encode()).hexdigest()[:12]
-        ck_n = sum(1 for x in ck_rows if x["action"])
-        ck_tick = ticks.get("S%d:e%d:cf:checks" % (n, e))
-        ck_can = bool(ck_rows) and ck_n == len(ck_rows)
-        ck_done = not ck_rows or bool(ck_tick and ck_can and digests.get("checks") == ck_digest)
-        complete = complete and ck_done
-        # Swims not entered: a swimmer swimming a race they aren't entered in (a scratch that swam, an entry added for
-        # a confirmed swim): the referee approves it (with a reason), or it is marked as no swim.
-        tmap = {"%s.%s" % (r.get("heat"), r.get("lane")): r for r in times}
-        decided_ne = st.get("entries", {})
-        ne_rows = []
-        for x in not_entered:
-            k = "%s.%s" % (x.get("heat"), x.get("lane"))
-            dc = decided_ne.get(k) or {}
-            stale = bool(dc) and dc.get("kind") != x.get("kind")
-            t = tmap.get(k) or {}
-            ne_rows.append({"h": x.get("heat"), "l": x.get("lane"), "name": x.get("name") or "", "kind": x.get("kind") or "",
-                            "text": x.get("text") or "", "noSwim": bool(x.get("noSwim")), "tp": t.get("tp") or "",
-                            "pb": t.get("pb") or "", "med": re.sub(r"(\.\d\d)\d+$", r"\1", str(t.get("median") or "")),
-                            "final": t.get("final") or "",
-                            "action": dc.get("action") if dc and not stale else None, "reason": dc.get("reason") or "",
-                            "by": dc.get("by"), "at": dc.get("at"), "stale": stale})
-        ne_rows.sort(key=lambda x: (int(x["h"] or 0), int(x["l"] or 0)))
-        ne_digest = hashlib.sha1(json.dumps([[x["h"], x["l"], x["kind"]] for x in ne_rows]).encode()).hexdigest()[:12]
-        ne_n = sum(1 for x in ne_rows if x["action"])
-        ne_tick = ticks.get("S%d:e%d:cf:entries" % (n, e))
-        ne_can = bool(ne_rows) and ne_n == len(ne_rows)
-        ne_done = not ne_rows or bool(ne_tick and ne_can and digests.get("entries") == ne_digest)
-        complete = complete and ne_done
-        return {"ready": ready, "complete": complete, "sections": sections,
-                "entries": {"count": len(ne_rows), "decided": ne_n, "rows": ne_rows, "tick": ne_tick, "can": ne_can,
-                            "done": ne_done, "changed": bool(ne_tick and not ne_done)},
-                "checks": {"count": len(ck_rows), "decided": ck_n, "rows": ck_rows, "tick": ck_tick, "can": ck_can,
-                           "done": ck_done, "changed": bool(ck_tick and not ck_done)},
-                "dq": {"count": len(dq_rows), "decided": decided_n, "rows": dq_rows, "tick": dq_tick, "can": can,
-                       "done": dq_done, "changed": bool(dq_tick and not dq_done), "known": dqs is not None},
-                "digest": digest, "watchrule": watch}
-
-    def confirm_digest(self, n, e):
-        """What the merge results depend on from the confirmations: 'open' until the event is fully confirmed, then
-        a hash of every pick and DQ decision (so a change made after that writes them again)."""
-        c = self.confirmations(n, e)
-        if not c or not c["complete"]:
-            return "open"
-        st = self.state.get("confirm", {}).get("S%d:e%d" % (n, e), {})
-        return hashlib.sha1(json.dumps([st.get("lines", {}), st.get("dq", {}), st.get("other", {}), st.get("entries", {})],
-                                       sort_keys=True, default=str)
-                            .encode()).hexdigest()[:12]
-
-    def confirm_report(self, n, e):
-        """Event e's Quick OCR fixes and confirmations as the audit report shows them (audit_report.py
-        --confirmations, gala-ocr 1.6.16+): what was flagged and done, and every confirmation with who made it."""
-        rep = self.sdir(n, "reports")
-        qp = os.path.join(rep, "Event %02d quick fixes.json" % e)
-        qf = self.qf_history(n, e, self._cached("qf", qp, _read_fixes) or []) if os.path.exists(qp) else []
-        c = self.confirmations(n, e, qf)
-        ticks, fixes = self.state["ticks"], self.fixes(n)
-        tk = lambda k: ({"by": ticks[k].get("by"), "at": ticks[k].get("at")} if ticks.get(k) else None)  # noqa: E731
-        quick = []
-        for f in qf:
-            if f.get("cleared"):   # no longer flagged: not a Quick OCR fix now
-                continue
-            fx = fixes.get("%d-%s-%s" % (e, f["heat"], f["lane"])) or {}
-            fx = {k: v for k, v in fx.items() if k != "confirmed" and v not in ("", None, [], {})}
-            quick.append({"heat": f["heat"], "lane": f["lane"], "inFile": f.get("inFile") or "",
-                          "checks": f.get("checks") or [], "tick": tk("S%d:e%d:qf:%s.%s" % (n, e, f["heat"], f["lane"])),
-                          "fix": fx})
-        out = {"event": e, "quickFixes": quick, "ready": bool(c and c["ready"]), "complete": bool(c and c["complete"]),
-               "sections": [], "dq": None, "entries": None, "checks": None}
-        if not c:
-            return out
-        for name in ("dq", "entries", "checks"):
-            b = c[name]
-            out[name] = {"count": b["count"], "decided": b["decided"], "done": b["done"],
-                         "tick": tk("S%d:e%d:cf:%s" % (n, e, name)), "rows": b["rows"]}
-        for sec in c["sections"]:
-            out["sections"].append({"key": sec["key"], "title": sec["title"], "what": sec["what"],
-                                    "options": sec["options"], "show": sec["show"], "count": sec["count"],
-                                    "confirmed": sec["confirmed"], "done": sec["done"],
-                                    "tick": tk("S%d:e%d:cf:%s" % (n, e, sec["key"])), "rows": sec["rows"]})
-        return out
-
-    def _confirm_fix(self, n, e, h, ln, who, **want):
-        """Put (a value) or take back (empty) the result fields a confirmation sets in fixes.json (time, status,
-        code), leaving everything else in the swim's fix alone. What a confirmation set is kept in its "confirmed"."""
-        key = "%d-%d-%d" % (int(e), int(h), int(ln))
-        with self.lock:
-            d = self.fixes(n)
-            f = dict(d.get(key) or {})
-            mine = dict(f.get("confirmed") or {})
-            for k, v in want.items():
-                if k == "reason":
-                    continue
-                if v:
-                    f[k] = mine[k] = v
-                elif k in mine:
-                    if f.get(k) == mine[k]:
-                        f.pop(k, None)
-                    mine.pop(k)
-            if mine:
-                mine["reason"] = want.get("reason") or ""
-                f["confirmed"] = mine
-                f["by"], f["at"] = str(who or "someone")[:60], time.time()
-            else:
-                f.pop("confirmed", None)
-            if f.get("status") != "DQ":
-                f.pop("code", None)
-            if any(f.get(k) for k in ("status", "time", "note", "watches", "swimmer", "swimsEvent", "timedIn", "add")):
-                f.setdefault("status", "")
-                f.setdefault("time", "")
-                f.setdefault("note", "")
-                f.setdefault("by", str(who or "someone")[:60])
-                f.setdefault("at", time.time())
-                d[key] = f
-            else:
-                d.pop(key, None)
-            tmp = self.fixes_file(n) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(d, fh, indent=1, sort_keys=True)
-            os.replace(tmp, self.fixes_file(n))
-
-    def set_confirm(self, n, e, d, who):
-        """A confirmation from the Checklist: {kind: "line", heat, lane, pick, reason} (pick "" takes it back);
-        {kind: "dq", heat, lane, action: confirm|withdraw|"", code, reason}; {kind: "section", key, checked}."""
-        if n not in self.sessions():
-            raise ValueError("no such session")
-        e = int(e)
-        kind = str(d.get("kind") or "")
-        if kind == "section":
-            return self.tick("S%d:e%d:cf:%s" % (n, e, str(d.get("key") or "")), bool(d.get("checked")), who)
-        c = self.confirmations(n, e)
-        if not c:
-            raise ValueError("event %d hasn't been worked out yet" % e)
-        if not c["ready"] and not (kind == "line" and d.get("preset")):   # preset: a pick given ahead (e.g. by Claude)
-            raise ValueError("tick off event %d's Quick OCR fixes first" % e)
-        h, ln = int(d.get("heat") or 0), int(d.get("lane") or 0)
-        k = "%d.%d" % (h, ln)
-        reason = re.sub(r"\s+", " ", str(d.get("reason") or "")).strip()[:300]
-        who = str(who or "someone")[:60]
-        ev_state = lambda: self.state.setdefault("confirm", {}).setdefault("S%d:e%d" % (n, e), {})  # noqa: E731
-        if kind == "all":   # Confirm all: every swim in a section not confirmed yet, with its suggested value
-            sec = next((s for s in c["sections"] if s["key"] == str(d.get("key") or "")), None)
-            if not sec or not sec["options"]:
-                raise ValueError("that section has nothing to confirm swim by swim")
-            todo = [r for r in sec["rows"] if r["opts"] and not r.get("auto") and not (r.get("pick") and not r.get("stale"))
-                    and not (r.get("stale") and r.get("pick") != r["default"])]   # a changed pick stays for a person
-            now, changed = time.time(), []
-            with self.lock:
-                lines = ev_state().setdefault("lines", {})
-                for r in todo:
-                    value = {"tp": r["tp"], "pb": r["pb"], "sw": r["med"]}[r["default"]]
-                    lines["%s.%s" % (r["h"], r["l"])] = {
-                        "pick": r["default"], "reason": "", "value": value, "by": who, "at": now, "all": True,
-                        "snap": "%s|%s|%s|%s" % (r["tp"], r["pb"], r["med"], sec["key"])}
-                    changed.append((r, value if _hund(value) != _hund(r["final"]) else ""))
-                self.save()
-            for r, value in changed:   # a time that differs from the audit's goes into the fixes; else none is kept
-                self._confirm_fix(n, e, int(r["h"]), int(r["l"]), who, time=value, reason="")
-            changed = [(r, v) for r, v in changed if v]
-            self.log("Session %d event %d: %s: %d swim%s confirmed with the suggested value (Confirm all)%s" % (
-                n, e, sec["title"], len(todo), "" if len(todo) == 1 else "s",
-                "; the final time changes for %s" % ", ".join("heat %s lane %s" % (r["h"], r["l"]) for r, _ in changed)
-                if changed else ""))
-            return {"confirmed": len(todo), "changed": len(changed)}
-        if kind == "line":
-            row = next((r for s in c["sections"] for r in s["rows"] if "%s.%s" % (r["h"], r["l"]) == k), None)
-            sec = next((s for s in c["sections"] for r in s["rows"] if "%s.%s" % (r["h"], r["l"]) == k), None)
-            if not row or not row["opts"]:
-                raise ValueError("heat %d lane %d has nothing to confirm" % (h, ln))
-            pick = str(d.get("pick") or "")
-            typed, watches = str(d.get("time") or "").strip(), None
-            if pick == "time":   # an override: the SW times edited or deleted (the SW median of what is left), with a reason
-                if not row.get("override"):
-                    raise ValueError("heat %d lane %d's time can't be overridden here" % (h, ln))
-                ok_t = lambda t: _hund(t) is not None and re.fullmatch(r"(\d{1,2}:)?\d{1,2}\.\d{2}", t)  # noqa: E731
-                if isinstance(d.get("watches"), dict):
-                    watches = {}
-                    for col in ("1", "2", "3"):
-                        t = str(d["watches"].get(col) or "").strip()
-                        if t and not ok_t(t):
-                            raise ValueError("SW%s: type the time like 1:05.32 or 35.10, or clear it to delete it" % col)
-                        watches[col] = t
-                    left = [_hund(t) for t in watches.values() if t]
-                    if not left:
-                        raise ValueError("keep at least one SW time")
-                    was = {str(w[0]): re.sub(r"(\.\d\d)\d+$", r"\1", w[1] or "") for w in row["sw"]}
-                    if all(_hund(watches[c]) == _hund(was.get(c, "")) for c in watches):
-                        raise ValueError("no SW time was changed: confirm the SW median instead")
-                    typed = _hstr(sw_median(left))
-                elif not ok_t(typed):
-                    raise ValueError("type the time like 1:05.32 or 35.10")
-                if not reason:
-                    raise ValueError("give the reason for overriding the time")
-            elif pick and pick not in row["opts"]:
-                raise ValueError("pick one of %s" % ", ".join(PICK_NAME[o] for o in row["opts"]))
-            if pick and pick != row["default"] and not reason:
-                raise ValueError("give a reason for %s (not %s)" % (PICK_NAME[pick], PICK_NAME[row["default"]]))
-            if sec["key"] in AUTO_CONFIRM and pick == row["default"]:
-                pick = ""   # back to the default these sections start with: nothing to keep
-            value = typed if pick == "time" else {"tp": row["tp"], "pb": row["pb"], "sw": row["med"]}.get(pick, "")
-            with self.lock:
-                lines = ev_state().setdefault("lines", {})
-                if pick:
-                    lines[k] = {"pick": pick, "reason": reason, "value": value, "by": who, "at": time.time(),
-                                "snap": "%s|%s|%s|%s" % (row["tp"], row["pb"], row["med"], sec["key"])}
-                    if watches is not None:
-                        lines[k]["watches"] = watches
-                    if d.get("preset"):
-                        lines[k]["preset"] = True
-                else:
-                    lines.pop(k, None)
-                self.save()
-            differs = bool(pick) and _hund(value) != _hund(row["final"])
-            self._confirm_fix(n, e, h, ln, who, time=value if differs else "", reason=reason)
-            self.log("Session %d event %d heat %d lane %d: %s" % (
-                n, e, h, ln, "%s %s confirmed%s%s" % (PICK_NAME[pick], value, " (the final time changes from %s)" % row["final"]
-                                                      if differs else "", ": " + reason if reason else "")
-                if pick else "time confirmation taken back"))
-            return
-        if kind == "dq":
-            row = next((r for r in c["dq"]["rows"] if "%s.%s" % (r["h"], r["l"]) == k), None)
-            if not row:
-                raise ValueError("no DQ in heat %d lane %d" % (h, ln))
-            action = str(d.get("action") or "")
-            code = str(d.get("code") or "").strip()[:6]
-            if action not in ("", "confirm", "withdraw"):
-                raise ValueError("confirm or withdraw the DQ")
-            if action == "confirm" and not code:
-                raise ValueError("a DQ needs its code")
-            if action == "withdraw" and not reason:
-                raise ValueError("give the reason the DQ is withdrawn")
-            with self.lock:
-                dq = ev_state().setdefault("dq", {})
-                if action:
-                    dq[k] = {"action": action, "code": code if action == "confirm" else "", "reason": reason,
-                             "orig": row["code"], "by": who, "at": time.time()}
-                else:
-                    dq.pop(k, None)
-                self.save()
-            if action == "confirm" and (code != row["code"] or row["source"] != "slip"):
-                self._confirm_fix(n, e, h, ln, who, status="DQ", code=code, reason=reason)
-            elif action == "withdraw":
-                self._confirm_fix(n, e, h, ln, who, status="OK", code="", reason=reason)
-            else:
-                self._confirm_fix(n, e, h, ln, who, status="", code="")
-            self.log("Session %d event %d heat %d lane %d: %s" % (
-                n, e, h, ln, {"confirm": "DQ %s confirmed" % code, "withdraw": "DQ withdrawn: %s" % reason}.get(action, "DQ decision taken back")))
-            return
-        if kind == "entry":
-            row = next((r for r in c["entries"]["rows"] if "%s.%s" % (r["h"], r["l"]) == k), None)
-            if not row:
-                raise ValueError("no swim by a swimmer not entered in heat %d lane %d" % (h, ln))
-            action = str(d.get("action") or "")
-            if action not in ("", "approve", "noswim"):
-                raise ValueError("the referee approves it, or it is marked as no swim")
-            if action == "approve" and not reason:
-                raise ValueError("give the referee's reason for approving it")
-            with self.lock:
-                ent = ev_state().setdefault("entries", {})
-                if action:
-                    ent[k] = {"action": action, "reason": reason, "kind": row["kind"], "by": who, "at": time.time()}
-                else:
-                    ent.pop(k, None)
-                self.save()
-            self._confirm_fix(n, e, h, ln, who, status="NS" if action == "noswim" else "", reason=reason)
-            self.log("Session %d event %d heat %d lane %d: %s" % (
-                n, e, h, ln, {"approve": "swim not entered approved by the referee: %s" % reason,
-                              "noswim": "swim not entered marked as no swim" + (": " + reason if reason else "")
-                              }.get(action, "not-entered decision taken back")))
-            return
-        if kind == "check":
-            row = next((r for r in c["checks"]["rows"] if "%s.%s" % (r["h"], r["l"]) == k), None)
-            if not row:
-                raise ValueError("no other check for heat %d lane %d" % (h, ln))
-            action = str(d.get("action") or "")
-            status = str(d.get("status") or "").upper()
-            t = str(d.get("time") or "").strip()
-            code = str(d.get("code") or "").strip()[:6]
-            if action not in ("", "keep", "change"):
-                raise ValueError("keep the result or change it")
-            if action == "change":
-                if status not in ("OK", "NS", "DQ"):
-                    raise ValueError("the result must be swam, no-show or DQ")
-                if status == "OK" and not _hund(t):
-                    raise ValueError("a swim needs its time, like 1:05.32")
-                if t and not re.fullmatch(r"(?:\d{1,2}:)?\d{1,2}\.\d{2}", t):
-                    raise ValueError("time must look like 1:05.32 or 32.10")
-                if status == "DQ" and not code:
-                    raise ValueError("a DQ needs its code")
-                if not reason:
-                    raise ValueError("give the reason the result is changed")
-            with self.lock:
-                oth = ev_state().setdefault("other", {})
-                if action:
-                    oth[k] = {"action": action, "status": status if action == "change" else "",
-                              "time": t if action == "change" and status != "NS" else "",
-                              "code": code if action == "change" and status == "DQ" else "", "reason": reason,
-                              "snap": " | ".join(row["checks"]), "by": who, "at": time.time()}
-                else:
-                    oth.pop(k, None)
-                self.save()
-            if action == "change":
-                self._confirm_fix(n, e, h, ln, who, status=status, time=t if status != "NS" else "",
-                                  code=code if status == "DQ" else "", reason=reason)
-            else:
-                self._confirm_fix(n, e, h, ln, who, status="", time="", code="")
-            self.log("Session %d event %d heat %d lane %d: %s" % (
-                n, e, h, ln, {"keep": "result kept as it is (%s)" % row["inFile"],
-                              "change": "result changed to %s: %s" % (
-                                  {"OK": "swam " + t, "NS": "no-show", "DQ": "DQ %s %s" % (code, t)}.get(status, status), reason)
-                              }.get(action, "other check taken back")))
-            return
-        raise ValueError("unknown confirmation")
-
-    def confirm_section(self, n, e, key, checked, who):
-        """Tick or untick a confirmation section (S<n>:e<e>:cf:<key>): only when every swim in it is confirmed."""
-        c = self.confirmations(n, e)
-        if not c:
-            raise ValueError("event %d hasn't been worked out yet" % e)
-        if key == "dq":
-            sec, rows = c["dq"], c["dq"]["rows"]
-            digest = hashlib.sha1(json.dumps([[x["h"], x["l"], x["code"]] for x in rows]).encode()).hexdigest()[:12]
-        elif key == "checks":
-            sec, rows = c["checks"], c["checks"]["rows"]
-            digest = hashlib.sha1(json.dumps([[x["h"], x["l"], x["checks"]] for x in rows]).encode()).hexdigest()[:12]
-        elif key == "entries":
-            sec, rows = c["entries"], c["entries"]["rows"]
-            digest = hashlib.sha1(json.dumps([[x["h"], x["l"], x["kind"]] for x in rows]).encode()).hexdigest()[:12]
-        else:
-            sec = next((s for s in c["sections"] if s["key"] == key), None)
-            if not sec:
-                raise ValueError("no confirmation section %r" % key)
-            rows = sec["rows"]
-            digest = hashlib.sha1(json.dumps([[x["h"], x["l"], x["tp"], x["pb"], x["med"]] for x in rows]).encode()).hexdigest()[:12]
-        if checked and not c["ready"]:
-            raise ValueError("tick off event %d's Quick OCR fixes first" % e)
-        if checked and not sec["can"]:
-            raise ValueError("confirm every swim in it first" if rows else "nothing to confirm")
-        with self.lock:
-            dg = self.state.setdefault("confirm", {}).setdefault("S%d:e%d" % (n, e), {}).setdefault("digest", {})
-            if checked:
-                dg[key] = digest
-                self.state["ticks"]["S%d:e%d:cf:%s" % (n, e, key)] = {"by": str(who or "someone")[:60], "at": time.time()}
-            else:
-                dg.pop(key, None)
-                self.state["ticks"].pop("S%d:e%d:cf:%s" % (n, e, key), None)
-            self.save()
-        title = {"dq": "DQs", "checks": "Other checks", "entries": "Swims not entered"}.get(key) or sec["title"]
-        self.log("Session %d event %d: %s %s by %s" % (n, e, title, "confirmed" if checked else "unconfirmed", who or "someone"))
-
     def tick(self, key, checked, who, not_swum=None):
         """Tick a checklist item. For an event (S1:e105) ticked complete while heats have no Gen7 race, not_swum is the
         list of those heats, confirmed as not swum: the event then counts as having all its races."""
         if not re.fullmatch(r"S\d{1,2}:[\w.:=() \-]{1,200}", key or ""):
             raise ValueError("bad checklist key")
-        m = re.fullmatch(r"S(\d{1,2}):e(\d{1,4}):cf:(\w+)", key)
-        if m:   # a confirmation section: only once every swim in it is confirmed
-            return self.confirm_section(int(m.group(1)), int(m.group(2)), m.group(3), checked, who)
         with self.lock:
             ns = self.state.setdefault("notSwum", {})
             if checked:
@@ -4652,8 +3773,6 @@ class Handler(BaseHTTPRequestHandler):
                 hd, sep, body = data.partition(b"\r\n\r\n")
                 if sep and b"text/html" in hd.lower() and b"</body>" in body:
                     body = body.replace(b"</body>", b"<script>" + TERM_COPY_JS.encode() + b"</script></body>", 1)
-                    body = re.sub(rb"<head[^>]*>", lambda m: m.group(0) + b"<script>" + TERM_NO_LEAVE_JS.encode()
-                                  + b"</script>", body, count=1)
                     hd = re.sub(rb"(?im)^content-length:.*$", b"Content-Length: %d" % len(body), hd)
                 data = hd + sep + body
                 if by_query and not by_cookie and b"\r\n" in data:
@@ -4940,8 +4059,6 @@ class Handler(BaseHTTPRequestHandler):
                 g.recheck(int(d.get("session") or 0), int(d.get("event") or 0), who)
             elif path == "/api/gala/fix":
                 g.set_fix(int(d.get("session") or 0), d.get("event"), d.get("heat"), d.get("lane"), d, who)
-            elif path == "/api/gala/confirm":
-                g.set_confirm(int(d.get("session") or 0), d.get("event"), d, who)
             elif path == "/api/gala/split":
                 n = int(d.get("session") or 0)
                 if d.get("name"):
@@ -5067,7 +4184,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "update": self.server.updater.start(self._who(q))})
             if path == "/api/gala/upload":
                 return self._gala_upload(q)
-            if path in ("/api/gala/tick", "/api/gala/auto", "/api/gala/ask", "/api/gala/move", "/api/gala/session", "/api/gala/fix", "/api/gala/confirm", "/api/gala/recheck",
+            if path in ("/api/gala/tick", "/api/gala/auto", "/api/gala/ask", "/api/gala/move", "/api/gala/session", "/api/gala/fix", "/api/gala/recheck",
                         "/api/gala/restart", "/api/gala/archive-delete", "/api/gala/archive-restore", "/api/gala/update", "/api/gala/split"):
                 return self._gala_post(path, q)
             if path == "/api/settings/logo":   # the image itself as the body; empty body removes it
@@ -5174,10 +4291,10 @@ class Handler(BaseHTTPRequestHandler):
                 qid = int(parts[3])
                 if parts[4] == "answers":
                     return self._json(201, store.answer(qid, data.get("body"), data.get("author")))
-            if len(parts) == 4 and parts[1:3] == ["api", "answers"] and parts[3].isdigit():   # edit an answer
-                return self._json(200, store.update_answer(int(parts[3]), data.get("body"), data.get("author") or self._who(q)))
                 if parts[4] == "status":
                     return self._json(200, store.set_status(qid, data.get("status")))
+            if len(parts) == 4 and parts[1:3] == ["api", "answers"] and parts[3].isdigit():   # edit an answer
+                return self._json(200, store.update_answer(int(parts[3]), data.get("body"), data.get("author") or self._who(q)))
             if path == "/api/users":
                 return self._json(201, store.add_user(data.get("name"), data.get("kind") or "person"))
             if len(parts) == 5 and parts[1:3] == ["api", "users"] and parts[4] == "delete":
@@ -5211,16 +4328,6 @@ def lighten(hex_colour, amount=0.45):
 # OSC 52, which ttyd's page ignores. The board adds a handler to the page it serves: the text goes to the clipboard
 # when the browser allows it (an https:// or localhost page), and otherwise a "Copy" button appears, since a click
 # lets any page copy.
-# No "Leave site?" prompt when the terminal window is closed (ttyd asks while connected): this runs before
-# ttyd's own script, and drops the beforeunload handlers it adds.
-TERM_NO_LEAVE_JS = r"""
-(function(){var add=window.addEventListener;
- window.addEventListener=function(t){if(t==='beforeunload')return;return add.apply(this,arguments)};
- try{Object.defineProperty(window,'onbeforeunload',{configurable:true,get:function(){return null},set:function(){}})}catch(e){}
-})();
-"""
-
-
 TERM_COPY_JS = r"""
 (function(){
  var bound=null,box=null,pending='';
@@ -5855,34 +4962,6 @@ ul.qf>li.cleared>div>ul{opacity:.75}
 .gsplit{margin-left:6px;font-size:.85em;padding:2px 8px}
 .gfiles li{flex-wrap:wrap}.gfiles li .gpages{flex-basis:100%}.gpages li{border-top:0;padding:1px 0}
 .qf-page summary{cursor:pointer}.qf-page{margin-top:8px}
-.cl-ev .sm.warn{color:#b45309;font-weight:600}
-.st.confirm{border-color:#b45309;color:#b45309}
-.cfrow>td{padding-top:2px}
-.cfrow>td>details>summary{font-weight:600;cursor:pointer}
-.cfwrap{display:flex;flex-direction:column;gap:8px;margin:6px 0 4px}
-.cfwrap.locked{opacity:.6}
-.cfsec{border:1px solid var(--line);border-radius:6px;padding:6px 10px}
-.cfsec.done{border-left:3px solid var(--ans)}
-.cfh{display:flex;gap:10px;align-items:flex-start}
-.cfh input[type=checkbox]{width:20px;height:20px;margin-top:2px;accent-color:var(--accent);flex:none}
-.cfn{display:inline-block;min-width:1.6em;text-align:center;border-radius:10px;padding:0 7px;font-size:.85em;font-weight:600;background:var(--line);color:var(--fg)}
-.cfsec details{margin-top:4px}
-.cfsec details>summary{cursor:pointer}
-table.cfrows{border-collapse:collapse;margin-top:4px;font-size:.92em}
-table.cfrows th,table.cfrows td{padding:3px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-table.cfrows th{font-weight:600;color:var(--muted);white-space:nowrap}
-table.cfrows td.t{font-variant-numeric:tabular-nums;white-space:nowrap}
-table.cfrows td.t label{display:inline-flex;gap:4px;align-items:center;cursor:pointer}
-table.cfrows tr.done{opacity:.75}
-table.cfrows td.cfpick{background:rgba(37,99,235,.14);font-weight:700;outline:2px solid var(--accent);outline-offset:-2px}
-table.cfrows td.cfsug{outline:2px dashed var(--accent);outline-offset:-2px}
-table.cfrows td.cfact{min-width:220px}
-table.cfrows td.cfact input[name=reason]{max-width:16em}
-ul.cff{margin:0;padding-left:16px}
-.cfchg{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-top:4px}
-.cfsec button.primary,table.cfrows button.primary{color:#fff}
-table.cfrows td.cfbig{color:#b45309;background:rgba(180,83,9,.12);font-weight:700}
-
 
 .drop{border:2px dashed var(--line);border-radius:12px;padding:16px;text-align:center;color:var(--muted)}
 .drop.over{background:var(--drop);border-color:var(--accent)}
@@ -6056,13 +5135,13 @@ $('#me').onchange=()=>{store('qa-me',$('#me').value);refresh()};
 let QP_OPEN={},galaBusy=false,GALA=null,galaSig='',GSESS=+(store('qa-gsess')||0);
 function galaHref(rel,dl){const u=url('/api/gala/file');u.searchParams.set('path',rel);if(dl)u.searchParams.set('dl','1');return u.toString()}
 async function galaPost(path,body){return api(path,Object.assign({by:me()||'someone'},body||{}))}
-const ST_TXT={waiting:'waiting',ready:'ready',asked:'with Claude',transcribed:'transcribed',computing:'working…',audited:'audited',changed:'new files',confirm:'to confirm'};
+const ST_TXT={waiting:'waiting',ready:'ready',asked:'with Claude',transcribed:'transcribed',computing:'working…',audited:'audited',changed:'new files'};
 const FOLDER_TXT={meet:['Meet Manager files','Entries, merge results and final exports (.zip / .hy3)'],gen7:['Gen7 race PDFs','One PDF per race'],
  scans:['Scans','Lane sheet packs (one per event), DQ slips, ETD programme'],ocr:['OCR (Claude)','JSON per lane sheet, DQ slip and ETD page; dq-codes.json'],
  reports:['Reports (Claude)','Event and session audits, merge results .hy3, final audit']};
 function curSession(){if(!GALA||!GALA.sessions.length)return null;
  return GALA.sessions.find(s=>s.n===GSESS)||GALA.sessions[GALA.sessions.length-1]}
-function galaEditing(){const a=document.activeElement;return !!(a&&a.closest&&a.closest('form.qffix,form.cffix,form.cfdq'))||!!(a&&a.form&&a.form.matches('form.cffix'))||!!document.querySelector('form.qffix[data-dirty],form.cffix[data-dirty],form.cfdq[data-dirty]')}
+function galaEditing(){const a=document.activeElement;return !!(a&&a.closest&&a.closest('form.qffix'))||!!document.querySelector('form.qffix[data-dirty]')}
 let CODES={},CODES_FOR=null;
 async function loadCodes(n){if(CODES_FOR===n)return;CODES_FOR=n;
  try{const j=await api('/api/gala/codes?session='+n);CODES=j;let dl=$('#dqcodes');if(!dl){dl=document.createElement('datalist');dl.id='dqcodes';document.body.appendChild(dl)}
@@ -6144,14 +5223,14 @@ function renderSession(){
    <span class="ct">${x.pages==null?'? pages':`${x.done} / ${x.pages} pages`}${x.review?` · <span class="gwarn">${x.review} to check</span>`:''}${x.bad?` · <span class="gwarn">${x.bad} unreadable</span>`:''}</span>
    ${x.missingCount&&x.done?`<span class="miss meta">Not done yet: pages ${esc(x.missing.join(', '))}${x.missingCount>x.missing.length?' …':''}</span>`:''}</div>`}).join('')
   :'<div class="meta">No scans in this session yet.</div>';
- const ent=s.entriesFile?`${s.expected.events} events, ${s.expected.heats} heats expected (from ${esc(s.entriesName)}${s.entriesSession!==s.n?', session '+s.entriesSession:''})`:'<span class="gwarn">No entries export yet</span>: events are only known as their files arrive.';
+ const ent=s.meet.entries.length?`${s.expected.events} events, ${s.expected.heats} heats expected (from ${esc(s.meet.entries[s.meet.entries.length-1])})`:'<span class="gwarn">No entries export yet</span>: events are only known as their files arrive.';
  box.innerHTML=`<div class="card"><div class="gh-top"><div><h3 style="margin:0">Session ${s.n}</h3><div class="meta">${ent} · ${s.races} Gen7 race${s.races===1?'':'s'}</div></div>
    <a href="#checklist" data-goto="checklist">Checklist →</a></div>
   <div class="gstats">${stat(c('audited'),'audited')}${stat(c('asked'),'with Claude')}${c('transcribed')?stat(c('transcribed'),'transcribed'):''}${c('computing')?stat(c('computing'),'working'):''}${stat(c('ready'),'ready')}${stat(c('waiting'),'waiting')}${c('changed')?stat(c('changed'),'new files'):''}</div>
   <h4 style="margin:10px 0 2px">OCR progress</h4>${scans}
   <div class="gask"><span class="meta" style="align-self:center" title="Done by the portal itself, from what Claude has read (no scans are read)">Run now:</span>
    <button type="button" data-ask="S${s.n}:check">Check the files</button>
-   <button type="button" data-ask="S${s.n}:merge"${s.entriesFile?'':' disabled title="Needs the entries export"'}>Merge results</button>
+   <button type="button" data-ask="S${s.n}:merge"${s.template&&s.entriesFile?'':' disabled title="Needs the entries export and the empty merge results export"'}>Merge results</button>
    <button type="button" data-ask="S${s.n}:final"${s.meet.final.length&&s.merged.length?'':' disabled title="Needs our merge results and Meet Manager\'s final export"'}>Final audit</button>
    <span class="meta" data-askmsg>${['merge','final','etd'].map(k=>{const j=(s.jobs||{})[k];if(!j)return '';
      const t={merge:'Merge results',final:'Final audit',etd:'ETD check'}[k];
@@ -6188,20 +5267,19 @@ function renderChecklist(){setTimeout(swAll,0);
  const s=curSession(),box=$('#cl-body');if(s)loadCodes(s.n);
  if(!s){box.innerHTML='<div class="card meta">No sessions yet. Drop the session\'s Meet Manager entries export on the Gala tab (or in the inbox folder) to start.</div>';return}
  const qfKey=(e,f)=>'S'+s.n+':e'+e.event+':qf:'+f.heat+'.'+f.lane;
- const keys=['entries','sessreport','lanesprint',...s.events.map(e=>'e'+e.event),'dq','etd','codes','merged','mmfinal','resultspdf','final'].map(k=>'S'+s.n+':'+k)
-  .concat(s.events.flatMap(e=>(e.fixes||[]).map(f=>qfKey(e,f))))
-  .concat(s.events.flatMap(e=>e.confirm?[...(e.confirm.dq.count?['dq']:[]),...(e.confirm.checks&&e.confirm.checks.count?['checks']:[]),...(e.confirm.entries&&e.confirm.entries.count?['entries']:[]),...e.confirm.sections.filter(x=>x.count).map(x=>x.key)].map(k=>'S'+s.n+':e'+e.event+':cf:'+k):[]));
+ const keys=['entries','lanesprint','mmresults',...s.events.map(e=>'e'+e.event),'dq','etd','codes','merged','mmfinal','final'].map(k=>'S'+s.n+':'+k)
+  .concat(s.events.flatMap(e=>(e.fixes||[]).map(f=>qfKey(e,f))));
  const ticked=keys.filter(k=>GALA.ticks[k]).length,pct=Math.round(100*ticked/keys.length);
  const dq=s.scans.filter(x=>x.kind==='dq'),etd=s.scans.filter(x=>x.kind==='etd');
- const ev=s.events.length?`<div class="tblwrap"><table class="cl-ev"><tr><th></th><th>Event</th><th class="c">Printed</th><th>Lane sheets</th><th class="c">Gen7 heats</th><th class="c">OCR lanes</th><th>Audit</th><th>Merge</th><th class="c">Quick OCR fixes</th><th>Status</th><th></th></tr>`
+ const ev=s.events.length?`<div class="tblwrap"><table class="cl-ev"><tr><th></th><th>Event</th><th class="c">Printed</th><th>Lane sheets</th><th class="c">Gen7 heats</th><th class="c">OCR lanes</th><th>Audit</th><th>Merge</th><th class="c">Quick fixes</th><th>Status</th><th></th></tr>`
   +s.events.map(e=>{const key='S'+s.n+':e'+e.event,t=GALA.ticks[key];
    const g7=e.heats?`${e.gen7.length}/${e.heats}`:(e.gen7.length||'–');
    const fx=e.fixes||null,fxDone=fx?fx.filter(f=>GALA.ticks[qfKey(e,f)]).length:0;
    const fxCell=fx==null?'<span class="no">–</span>':fx.length?(fxDone===fx.length?`<span class="ok" title="All ${fx.length} ticked">done ✓ <span class="sm">(${fx.length})</span></span>`:`<span class="gwarn">${fxDone}/${fx.length}</span>`):'<span class="ok" title="No quick fixes">none ✓</span>';
    const lastFix=Math.max(0,...Object.values(e.handFixes||{}).map(h=>h.at||0)),needRegen=fx&&fx.length&&fxDone===fx.length&&lastFix>(e.mergeAt||0);
-   const regen=`<div><button type="button" class="primary regen" data-ask="S${s.n}:remerge:${e.event}" ${e.canMerge&&e.ocrLanes?'':'disabled'} title="${esc(e.canMerge?(e.ocrLanes?'The portal writes the merge results, audit and quick fixes again from what is already transcribed, with the fixes made here and every DQ slip read and coded so far (no scans are read, no Claude)':'The lane sheets aren\'t transcribed yet'):'Needs the entries export')}">${e.merge?'Regenerate':'Generate'}</button>${e.dqSlips?`<span class="sm"> ${e.dqSlips} DQ</span>`:''}</div>`;
-   const mergeCell=(e.merge?link(s,'reports',e.merge):e.canMerge?'<span class="no">–</span>':`<span class="no" title="No entries export">waiting</span>`)+regen;
-   const fxRows=fx&&fx.length?`<tr class="qfrow"><td></td><td colspan="10">${needRegen?`<div class="qfdone">All quick fixes for event ${e.event} are done, and fixes were made since its merge results were written. <button type="button" class="primary" data-ask="S${s.n}:remerge:${e.event}" ${e.canMerge?'':'disabled title="Needs the entries export"'}>Regenerate the merge results</button> <span class="sm">with the fixes made here and every DQ slip read so far</span></div>`:''}<details data-qfd="S${s.n}:e${e.event}"${(QF_OPEN['S'+s.n+':e'+e.event]??(fxDone<fx.length))?' open':''}><summary>Quick OCR fixes for event ${e.event} (${fxDone} of ${fx.length} ticked${fx.some(x=>x.cleared)?', '+fx.filter(x=>x.cleared).length+' settled by the re-check':''})${e.recheck?` · <span class="${e.recheck.state==='failed'?'gwarn':''}">${e.recheck.state==='running'?'re-checking…':e.recheck.state==='failed'?'re-check failed: '+esc(e.recheck.msg||''):'re-checked '+esc(agoShort(e.recheck.at))+(e.recheck.msg?' ('+esc(e.recheck.msg)+')':'')}</span>`:''} · <button type="button" class="sm" data-recheck="${s.n}|${e.event}">Check again</button>${Object.keys(e.handFixes||{}).length?` · ${Object.keys(e.handFixes).length} fixed in the portal`:''}${e.fixesFile?` · <a href="${esc(galaHref('sessions/S'+s.n+'/reports/'+e.fixesFile))}" target="_blank" rel="noopener">printable list</a>`:''}</summary>
+   const regen=`<div><button type="button" class="primary regen" data-ask="S${s.n}:remerge:${e.event}" ${e.canMerge&&e.ocrLanes?'':'disabled'} title="${esc(e.canMerge?(e.ocrLanes?'The portal writes the merge results, audit and quick fixes again from what is already transcribed, with the fixes made here and every DQ slip read and coded so far (no scans are read, no Claude)':'The lane sheets aren\'t transcribed yet'):'Needs the entries export and the empty merge results export')}">${e.merge?'Regenerate':'Generate'}</button>${e.dqSlips?`<span class="sm"> ${e.dqSlips} DQ</span>`:''}</div>`;
+   const mergeCell=(e.merge?link(s,'reports',e.merge):e.canMerge?'<span class="no">–</span>':`<span class="no" title="${esc(!s.entriesFile?'No entries export':'No empty merge results export (one for the whole gala)')}">waiting</span>`)+regen;
+   const fxRows=fx&&fx.length?`<tr class="qfrow"><td></td><td colspan="10">${needRegen?`<div class="qfdone">All quick fixes for event ${e.event} are done, and fixes were made since its merge results were written. <button type="button" class="primary" data-ask="S${s.n}:remerge:${e.event}" ${e.canMerge?'':'disabled title="Needs the entries and the empty merge results export"'}>Regenerate the merge results</button> <span class="sm">with the fixes made here and every DQ slip read so far</span></div>`:''}<details data-qfd="S${s.n}:e${e.event}"${(QF_OPEN['S'+s.n+':e'+e.event]??(fxDone<fx.length))?' open':''}><summary>Quick fixes for event ${e.event} (${fxDone} of ${fx.length} ticked${fx.some(x=>x.cleared)?', '+fx.filter(x=>x.cleared).length+' settled by the re-check':''})${e.recheck?` · <span class="${e.recheck.state==='failed'?'gwarn':''}">${e.recheck.state==='running'?'re-checking…':e.recheck.state==='failed'?'re-check failed: '+esc(e.recheck.msg||''):'re-checked '+esc(agoShort(e.recheck.at))+(e.recheck.msg?' ('+esc(e.recheck.msg)+')':'')}</span>`:''} · <button type="button" class="sm" data-recheck="${s.n}|${e.event}">Check again</button>${Object.keys(e.handFixes||{}).length?` · ${Object.keys(e.handFixes).length} fixed in the portal`:''}${e.fixesFile?` · <a href="${esc(galaHref('sessions/S'+s.n+'/reports/'+e.fixesFile))}" target="_blank" rel="noopener">printable list</a>`:''}</summary>
      <ul class="qf">${fx.map(f=>{const k=qfKey(e,f),t=GALA.ticks[k],hf=(e.handFixes||{})[f.heat+'.'+f.lane]||{};
       return `<li class="${t?'done':''}${f.cleared?' cleared':''}">${tickBox(k,'Lane '+f.lane+' heat '+f.heat)}<div><b>Lane ${esc(f.lane)} · Heat ${esc(f.heat)}</b>${f.cleared?` <span class="st audited" title="${esc('No longer flagged since '+agoShort(f.clearedAt))}">settled by the re-check</span>`:''} <span class="meta">in the merge file: ${esc(f.inFile||'–')}</span>
        <ul>${f.checks.map(c=>`<li>${esc(c)}</li>`).join('')}</ul>
@@ -6211,8 +5289,6 @@ function renderChecklist(){setTimeout(swAll,0);
         ${f._block&&!hf.time?'':`<label>Time <input name="time" value="${esc(hf.time||'')}" placeholder="m:ss.hh" size="8"></label>`}
         <label class="qfcode"${hf.status==='DQ'?'':' hidden'}>Code <input name="code" value="${esc(hf.code||'')}" list="dqcodes" size="6"></label>
         <label class="qfnote">Note <input name="note" value="${esc(hf.note||'')}" placeholder="what was fixed"></label>
-        <label class="qfnote" title="The swimmer swam another event in this heat: the swim counts for their entry in that event">Counts for event <input name="swimsEvent" value="${esc(hf.swimsEvent||'')}" size="3" inputmode="numeric" placeholder="–"></label>
-        <label class="qfnote" title="Swum in another event's heat (e.g. a time trial in event 8 heat 1): its Gen7 race times this swim">Timed in <input name="timedIn" value="${esc(hf.timedIn||'')}" size="5" placeholder="event-heat"></label>
         ${(()=>{const mi=/not in the merge file/i.test(f.checks.join(' ')),wr=!!(f.row&&f.row.writtenIn)||/written in/i.test(f.checks.join(' '));
           return `<button type="submit"${mi||wr||f._watch?' class="primary"':''}>${mi||wr?(hf.add?'Confirmed · update':mi?'Confirm swim':'Confirm swimmer'):f._watch?'Save &amp; recalculate':hf.by?'Update':'Save fix'}</button>`})()}${hf.by?'<button type="button" data-clearfix>Clear</button>':''}
         <span class="sm" data-fixmsg>${hf.by?esc('Fixed by '+hf.by+' · '+agoShort(hf.at)):'Or just tick it if nothing needs changing.'}</span></form>
@@ -6222,15 +5298,15 @@ function renderChecklist(){setTimeout(swAll,0);
         return `<details class="qf-page" data-qpd="${esc(dk)}" data-ticked="${t?1:0}"${open?' open':''}><summary class="sm"><a href="${esc(galaHref(rel))}#page=${esc(sc.page)}" target="_blank" rel="noopener">${esc(sc.label)}, page ${esc(sc.page)}</a> <span class="meta">(scroll the page here, or open it)</span></summary><div class="qf-view" data-qfv="${esc(s.n+'|'+sc.scan+'|'+sc.page)}"><img loading="lazy" alt="${esc(sc.label)}, page ${esc(sc.page)}" src="${esc(u.toString())}"></div></details>`}).join(''):''}</div></li>`}).join('')}</ul></details></td></tr>`:'';
    return `<tr class="${t?'done':''}" data-cldrop="S${s.n}/scans">
     <td>${tickBox(key,'Event '+e.event)}</td>
-    <td><span class="evname">Event ${e.event}</span>${e.desc?`<div class="sm">${esc(e.desc)}</div>`:''}<label class="sm" title="No Gen7 race (e.g. a hand-timed time trial): audited and merged from the lane sheet watches">${tickBox(key+':handtimes','Event '+e.event+' hand times only')} hand times only</label>${!e.expected&&s.entriesFile?'<div class="sm gwarn">not in the entries</div>':''}${t?`<div class="sm">ticked by ${esc(t.by)}</div>`:''}</td>
+    <td><span class="evname">Event ${e.event}</span>${e.desc?`<div class="sm">${esc(e.desc)}</div>`:''}${!e.expected&&s.meet.entries.length?'<div class="sm gwarn">not in the entries</div>':''}${t?`<div class="sm">ticked by ${esc(t.by)}</div>`:''}</td>
     <td class="c">${e.printed.length?'<span class="ok" title="'+esc(e.printed.map(x=>x.split('/').pop()).join(', '))+'">✓</span>':'<span class="no" title="No printed lane sheets for this event">–</span>'}</td>
     <td>${e.packs.length?e.packs.map(p=>link(s,'scans',p)).join('<br>'):'<span class="no">–</span>'}</td>
-    <td class="c">${g7}${e.gen7Missing.length&&e.gen7.length?`<div class="sm">missing ${esc(e.gen7Missing.join(', '))}</div>`:''}${(e.notSwum||[]).length?`<div class="sm" title="${esc('Confirmed by '+(e.notSwumBy||'someone'))}">not swum ${esc(e.notSwum.join(', '))}</div>`:''}${Object.entries(e.multiRaces||{}).map(([h,rs])=>{const p=(e.racePicks||{})[h];return `<div class="sm warn" title="${esc(p?'Race '+p+' was chosen for heat '+h+' in the portal':'Two or more Gen7 races have times for this heat: the lane sheets will be used to work out which race is the heat (and you will be asked if they can\'t tell)')}">⚠ heat ${esc(h)}: races ${esc(rs.join(', '))} have times${p?' · race '+esc(p)+' chosen':''}</div>`}).join('')}</td>
+    <td class="c">${g7}${e.gen7Missing.length&&e.gen7.length?`<div class="sm">missing ${esc(e.gen7Missing.join(', '))}</div>`:''}${(e.notSwum||[]).length?`<div class="sm" title="${esc('Confirmed by '+(e.notSwumBy||'someone'))}">not swum ${esc(e.notSwum.join(', '))}</div>`:''}</td>
     <td class="c">${e.ocrLanes?e.ocrLanes+(e.lanes?'/'+e.lanes:''):'–'}</td>
     <td>${e.report?link(s,'reports',e.report):'–'}</td>
     <td>${mergeCell}</td><td class="c">${fxCell}</td>
     <td><span class="st ${e.status}">${esc(ST_TXT[e.status]||e.status)}</span>${e.computed&&!e.computed.ok&&e.status!=='computing'?`<div class="sm gwarn" title="${esc(e.computed.msg||'')}">portal: ${esc((e.computed.msg||'failed').slice(0,90))}</div>`:''}</td>
-    <td><button type="button" data-ask="${key}" ${e.packs.length?'':'disabled title="No lane sheet pack yet"'}>${e.asked?'Ask again':'Ask Claude'}</button></td></tr>${fxRows}${cfRows(s,e)}`}).join('')+'</table></div>'
+    <td><button type="button" data-ask="${key}" ${e.packs.length?'':'disabled title="No lane sheet pack yet"'}>${e.asked?'Ask again':'Ask Claude'}</button></td></tr>${fxRows}`}).join('')+'</table></div>'
   :'<div class="meta" style="padding:8px 0">No events yet. They come from the entries export, or appear as lane sheet packs and Gen7 races arrive.</div>';
  const scanFound=list=>list.map(x=>link(s,'scans',x.name)+` <span class="meta">(${x.done}/${x.pages??'?'} pages read)</span>`);
  box.innerHTML=`<div class="card clhead"><div class="gh-top"><div><h2>Session ${s.n} checklist</h2>
@@ -6239,14 +5315,14 @@ function renderChecklist(){setTimeout(swAll,0);
   <div class="card">
   <div class="cl-sec">Start of the session</div>
   ${clRow(s,'S'+s.n+':entries','Meet entries export','From Meet Manager, for this session: the events, heats and lanes to expect (<code>Meet Entries-…zip</code> or its <code>Hfile…hy3</code>).',
-    (s.meet.entries.length?s.meet.entries.map(n=>link(s,'meet',n)):s.entriesFile?[`<a href="${esc(galaHref(s.entriesFile))}" target="_blank" rel="noopener">${esc(s.entriesName)}</a> <span class="meta">(in session ${s.entriesSession}; used for the whole gala)</span>`]:[]).map(x=>x+(s.expected.events?` <span class="meta">(${s.expected.events} events, ${s.expected.heats} heats)</span>`:'')
+    s.meet.entries.map(n=>link(s,'meet',n)+(s.expected.events?` <span class="meta">(${s.expected.events} events, ${s.expected.heats} heats)</span>`:'')
      +(s.events.some(e=>e.expected&&!e.seeded)?' <span class="meta">(not seeded: a pre-gala export; the merge results seed each swim from the lane sheets)</span>':'')),'S'+s.n+'/meet')}
-  ${clRow(s,'S'+s.n+':sessreport','Session report (Meet Manager)','<b>Once for the whole gala</b>, and it can be updated: Meet Manager\'s Session Report (PDF). It says which events are in each session, in swim order; one entries export then serves every session. A newer one replaces the old.',
-    s.sessionsFile?[`<a href="${esc(galaHref(s.sessionsFile))}" target="_blank" rel="noopener">${esc(s.sessionsName)}</a>`+(s.sessionName?` <span class="meta">(${esc(s.sessionName)}${s.sessionsSession!==s.n?'; in session '+s.sessionsSession:''})</span>`:'')]:[],'S'+s.n+'/meet')}
   ${clRow(s,'S'+s.n+':lanesprint','Printed lane sheets (Meet Manager)','The lane sheet PDF Meet Manager printed for the session (not the scan). Claude copies the names, ages, teams and seed times from it, which is much more accurate than reading them off the scans. Bring it in before the first event.',
     s.lanePrints.map(p=>`<a href="${esc(galaHref(p.path))}" target="_blank" rel="noopener">${esc(p.name)}</a>`+` <span class="meta">(${p.sheets} sheet${p.sheets===1?'':'s'}, event${p.events.length===1?'':'s'} ${esc(evRange(p.events))})</span>`),'S'+s.n+'/meet')}
+  ${clRow(s,'S'+s.n+':mmresults','Empty merge results export (Meet Manager)','<b>Once for the whole gala</b>: export merge results from Meet Manager before any results are in (name it with "Results"). Its header and layout are copied into every merge results file, in every session.',
+    s.template?[`<a href="${esc(galaHref(s.template))}" target="_blank" rel="noopener">${esc(s.templateName)}</a>`+(s.templateSession!==s.n?` <span class="meta">(in session ${s.templateSession}; used for the whole gala)</span>`:'')]:[],'S'+s.n+'/meet')}
   <div class="cl-sec">Each event, as it is swum</div>
-  <div class="meta" style="margin-bottom:4px">An event is <b>ready</b> when its lane sheet pack and every heat's Gen7 race PDF are in${GALA.auto?'; Claude is then asked to transcribe and audit it':''}. The portal then lists the event's <b>Quick OCR fixes</b> (misread watches, swimmers written in, watches more than 0.40 s from the push buttons) to fix and tick off, then its <b>confirmations</b>: the DQs and every swim's time, section by section. Once all are confirmed it writes the event's <b>merge results</b> (<code>.hy3</code>, to import into Meet Manager) and audit. Drop a lane sheet pack on an event to add it.</div>
+  <div class="meta" style="margin-bottom:4px">An event is <b>ready</b> when its lane sheet pack and every heat's Gen7 race PDF are in${GALA.auto?'; Claude is then asked to transcribe and audit it':''}. Claude then writes the event's <b>merge results</b> (<code>.hy3</code>, to import into Meet Manager) and its <b>quick fixes</b>: the swims to check by hand, listed under the event to tick off as they're fixed. Drop a lane sheet pack on an event to add it.</div>
   ${ev}
   <div class="cl-sec">During and after the session</div>
   ${clRow(s,'S'+s.n+':dq','DQ slips','The referees\' DQ slips, scanned (name the file with "DQ"). Claude reads each batch as it arrives.',scanFound(dq),'S'+s.n+'/scans')}
@@ -6254,7 +5330,6 @@ function renderChecklist(){setTimeout(swAll,0);
   ${clRow(s,'S'+s.n+':codes','DQ codes','Each slip\'s code, given by Claude from '+(s.meet.codes.length?'the meet\'s own list ('+link(s,'meet',s.meet.codes[s.meet.codes.length-1])+')':'the full FINA list in the plugin (<code>gala-audit/data/dqcodesFINA.txt</code>); drop a <code>.txt</code> with the meet\'s own list in the inbox to use that instead')+'. Codes it wasn\'t sure of need the referee\'s OK.',s.dqCodes?[link(s,'ocr','dq-codes.json')]:[],null,true)}
   ${clRow(s,'S'+s.n+':merged','Session merge results (all events)','Written by Claude once every event is audited: one file with the whole session, and the session report.',s.merged.map(n=>link(s,'reports',n)).concat(s.sessionReport?['session report: '+link(s,'reports',s.sessionReport)]:[]),null,true)}
   ${clRow(s,'S'+s.n+':mmfinal','Final merge results export','Exported from Meet Manager after the audited results were imported and finalised (name it with "final").',s.meet.final.map(n=>link(s,'meet',n)),'S'+s.n+'/meet')}
-  ${clRow(s,'S'+s.n+':resultspdf','Results (Meet Manager PDF)','Meet Manager\'s printed Results for the session, after the final results are in. With the final export, the final audit then has a <b>Results exceptions</b> section: every swim where our merge results, the final export and the printed results don\'t all agree.',(s.meet.resultspdf||[]).map(n=>link(s,'meet',n)),'S'+s.n+'/meet')}
   ${clRow(s,'S'+s.n+':final','Final audit report','Written by the portal when the final export is in: every change made by hand in Meet Manager.',s.finalReports.map(n=>link(s,'reports',n)),null,true)}
   </div>`}
 async function galaUpload(folder,files,card){
@@ -6315,10 +5390,8 @@ setInterval(()=>{if(!document.hidden&&(view==='gala'||view==='checklist'||view==
 function offerRegen(key,justDone){
  const m=/^S(\d+):e(\d+):qf:/.exec(key);if(!m)return;const n=+m[1],ev=+m[2];
  const s=GALA&&GALA.sessions.find(x=>x.n===n),e=s&&s.events.find(x=>x.event===ev);if(!e||!e.fixes||!e.canMerge)return;
- const left=e.fixes.filter(f=>{const k='S'+n+':e'+ev+':qf:'+f.heat+'.'+f.lane;return k!==justDone&&!GALA.ticks[k]&&!f.cleared});
+ const left=e.fixes.filter(f=>{const k='S'+n+':e'+ev+':qf:'+f.heat+'.'+f.lane;return k!==justDone&&!GALA.ticks[k]});
  if(left.length)return;
- if(e.confirm&&!e.confirm.complete){galaNotice('Quick OCR fixes for event '+ev+' are done: now confirm its DQs and times, under the event. Its merge results and audit are written once all are confirmed.');
-  if(Object.values(e.handFixes||{}).some(h=>(h.at||0)>(e.mergeAt||0)))galaPost('/api/gala/recheck',{session:n,event:ev}).catch(()=>{});return}
  galaDialog({title:'All quick fixes for event '+ev+' are done',
   text:'Regenerate the event\'s merge results now, with the fixes made in the portal and every DQ slip read so far? No scans are read again.',
   ok:'Regenerate the merge results',cancel:'Not now'}).then(yes=>{if(!yes)return;
@@ -6530,186 +5603,6 @@ async function rsRestore(name,hasQ){const s=(GALA&&GALA.summary)||{};
 
 // remember a quick fix page opened or closed by hand (until the item is ticked or unticked)
 document.addEventListener('toggle',e=>{const d=e.target;if(d&&d.matches&&d.matches('details[data-qpd]'))QP_OPEN[d.dataset.qpd]={open:d.open,ticked:d.dataset.ticked==='1'}},true);
-// ---- confirmations: after an event's Quick OCR fixes are ticked off, its DQs and times are confirmed, section by
-// section; the merge results and audit are written once all are. Each swim's values: TP, PB, SW median, every SW time.
-const CF_OPEN={},PICK_TXT={tp:'TP',pb:'PB',sw:'SW median',time:'Override'};
-document.addEventListener('toggle',ev=>{const d=ev.target;if(d.matches&&d.matches('details[data-cfd]'))CF_OPEN[d.dataset.cfd]=d.open},true);
-function cfOpen(key,dflt){return CF_OPEN[key]??dflt}
-function cfSwCells(r){const by={};r.sw.forEach(w=>by[w[0]]=w);
- return [1,2,3].map(c=>{const w=by[c];return `<td class="t">${w?esc(w[1])+(w[3]&&w[3]!=='HIGH'?` <span class="sm gwarn" title="${esc(w[3].toLowerCase())} confidence, written “${esc(w[2])}”">?</span>`:''):'<span class="no">–</span>'}</td>`}).join('')}
-function cfRow(s,e,sec,r){
- const k=s.n+'|'+e.event+'|'+r.h+'|'+r.l,fid='cf-'+s.n+'-'+e.event+'-'+r.h+'-'+r.l,vals={tp:r.tp,pb:r.pb,sw:r.med},opts=r.opts||[];
- const picked=opts.length?(r.pick&&!r.stale?r.pick:null):sec.show,sel=picked||r.default;
- const cell=o=>{const v=vals[o];if(!v)return '<td class="t"><span class="no">–</span></td>';
-  const cls=o===picked?'cfpick':(!picked&&o===r.default&&opts.length?'cfsug':'');
-  return opts.includes(o)?`<td class="t ${cls}"><label><input type="radio" form="${fid}" name="pick" value="${o}"${o===sel?' checked':''}${r.pick&&!r.stale&&!r.auto?' disabled':''}> ${esc(v)}</label></td>`:`<td class="t ${cls}">${esc(v)}</td>`};
- const lead=`<td>${esc(r.l)}</td><td>${esc(r.h)}</td><td>${esc(r.name||'–')}${r.dq?' <span class="sm gwarn">DQ</span>':''}${r.doubt?' <span class="sm" title="The audit kept TP: the watches don\'t agree with each other">in doubt</span>':''}</td>`;
- const times=cell('tp')+cell('pb')+cell('sw')+cfSwCells(r)+cfDeltas(r);
- if(!opts.length)return `<tr>${lead}${times}</tr>`;
- const shownV=vals[picked||sel]||'',audit=r.final&&hund(r.final)!==hund(shownV)?`<div class="sm">audit: ${esc(r.final)}</div>`:'';
- const act=r.auto?`<span class="sm meta">${esc(PICK_TXT[r.default])} (default)</span> <span data-cfother hidden><input name="reason" value="" placeholder="reason (not ${esc(PICK_TXT[r.default])})" size="18"> <button type="submit" class="primary">Confirm</button></span><div class="sm" data-cfmsg></div>`
-  :r.pick&&!r.stale?`<span class="ok">✓ ${esc(PICK_TXT[r.pick])}${r.pick==='time'?' '+esc(r.value||''):''}</span>${r.pick==='time'&&cfWatchChanges(r)?`<div class="sm">${esc(cfWatchChanges(r))}</div>`:''}${r.reason?` <span class="sm">· ${esc(r.reason)}</span>`:''}<div class="sm">${esc(r.by||'')} · ${esc(agoShort(r.at))} <button type="button" class="sm" data-cfundo>Change</button></div>`
-  :(r.override?cfOverride(r):'')
-  +`<input name="reason" value="${esc(r.reason||'')}" placeholder="reason (not ${esc(PICK_TXT[r.default])})" size="18"${sel===r.default?' hidden':''}> <button type="submit" class="primary">Confirm</button>${r.stale?'<div class="sm gwarn">the times changed since it was confirmed: confirm again</div>':''}<div class="sm" data-cfmsg></div>`;
- return `<tr class="${r.pick&&!r.stale?'done':''}">${lead}${times}<td class="cfact"><form id="${fid}" class="cffix" data-cf="${esc(k)}" data-default="${esc(r.default)}" autocomplete="off">${audit}${act}</form></td></tr>`}
-// Override (some sections): every SW time can be edited, or cleared to delete it; the SW median of what is left is the time.
-function cfSwMedian(v){v=v.filter(x=>x!=null).sort((a,b)=>a-b);if(!v.length)return null;const k=v.length>>1;return v.length%2?v[k]:Math.floor((v[k-1]+v[k])/2)}
-function cfHstr(h){const m=Math.floor(h/6000),r=h%6000,s=Math.floor(r/100),c=String(r%100).padStart(2,'0');return m?m+':'+String(s).padStart(2,'0')+'.'+c:s+'.'+c}
-function cfOverride(r){const by={};r.sw.forEach(w=>by[w[0]]=(w[1]||'').replace(/(\.\d\d)\d+$/,'$1'));const was=(r.pick==='time'&&r.watches)||{};
- return `<div class="sm cfov"><label><input type="radio" name="pick" value="time"${r.pick==='time'?' checked':''}> override the SW times</label> <span class="meta">(edit, or clear one to delete it)</span><div>${[1,2,3].map(c=>`SW${c} <input name="sw${c}" value="${esc(c in was?was[c]:by[c]||'')}" data-orig="${esc(by[c]||'')}" placeholder="–" size="7" aria-label="SW${c}">`).join(' ')} → median <b data-cfmed>${esc(r.med||'–')}</b></div></div>`}
-function cfWatchChanges(r){if(!r.watches)return '';const by={};r.sw.forEach(w=>by[w[0]]=(w[1]||'').replace(/(\.\d\d)\d+$/,'$1'));
- return [1,2,3].map(c=>{const a=by[c]||'',b=r.watches[c]||'';return hund(a)===hund(b)?'':!b?'SW'+c+' '+a+' deleted':!a?'SW'+c+' '+b+' added':'SW'+c+' '+a+' → '+b}).filter(Boolean).join(', ')}
-// ΔTP/PB, ΔTP/SW, ΔPB/SW (SW: the SW median), highlighted when more than the 0.30 s tolerance apart
-function cfDeltas(r){const tp=hund(r.tp),pb=hund(r.pb),sw=hund(r.med);
- const d=(a,b)=>{if(a==null||b==null)return '<td class="t"><span class="no">–</span></td>';const x=a-b;
-  return `<td class="t${Math.abs(x)>30?' cfbig':''}">${x>0?'+':x<0?'−':''}${(Math.abs(x)/100).toFixed(2)}</td>`};
- return d(tp,pb)+d(tp,sw)+d(pb,sw)}
-// the swims Confirm all would confirm: not confirmed yet (a changed pick whose times changed stays for a person)
-function cfTodo(sec){return sec.rows.filter(r=>(r.opts||[]).length&&!r.auto&&!(r.pick&&!r.stale)&&!(r.stale&&r.pick!==r.default))}
-function cfAllBtn(s,e,c,sec){const todo=cfTodo(sec),lock=!c.ready;
- return `<button type="button" class="sm primary" data-cfall="${esc(s.n+'|'+e.event+'|'+sec.key)}"${lock||!todo.length?' disabled':''} title="${esc(lock?'Tick off the Quick OCR fixes first':!todo.length?'Every swim is confirmed':'Confirm the '+todo.length+' swim'+(todo.length===1?'':'s')+' not confirmed yet with the suggested value')}">Confirm all${todo.length?' ('+todo.length+')':''}</button>`}
-function cfHead(opts,all){return `<tr><th>Lane</th><th>Heat</th><th>Swimmer</th><th>TP</th><th>PB</th><th>SW median</th><th>SW1</th><th>SW2</th><th>SW3</th><th title="TP − PB">ΔTP/PB</th><th title="TP − SW median">ΔTP/SW</th><th title="PB − SW median">ΔPB/SW</th>${opts?`<th>${all||'Confirm'}</th>`:''}</tr>`}
-function cfSection(s,e,c,sec){
- const key='S'+s.n+':e'+e.event+':cf:'+sec.key,t=GALA.ticks[key],lock=!c.ready;
- const state=!sec.count?'<span class="meta">nothing to confirm</span>':sec.done?`<span class="ok">confirmed ✓</span> <span class="sm">${esc(t?t.by+' · '+agoShort(t.at):'')}</span>`
-  :sec.changed?'<span class="gwarn">changed since it was ticked: check it and tick again</span>':sec.options.length?`<span class="${sec.confirmed===sec.count?'ok':'gwarn'}">${sec.confirmed} of ${sec.count} swims confirmed</span>`:'';
- const box=sec.count?`<input type="checkbox" data-tick="${esc(key)}"${t?' checked':''}${lock||(!sec.can&&!t)?' disabled':''} aria-label="Confirm ${esc(sec.title)}" title="${esc(lock?'Tick off the Quick OCR fixes first':!sec.can?'Confirm every swim in it first':t?'Ticked by '+t.by:'Tick when checked')}">`:'<input type="checkbox" disabled>';
- const shown=sec.show&&sec.options.length?` · <b>${esc(PICK_TXT[sec.show])}</b> is selected for every swim; pick another for a swim, with a reason`:sec.show?` · <b>${esc(PICK_TXT[sec.show])}</b> highlighted`:sec.options.length?` · pick ${sec.options.map(o=>PICK_TXT[o]).join(', ')}; a reason for anything but ${esc(PICK_TXT[sec.options[0]])}`:'';
- const body=sec.count?`<details data-cfd="${esc(key)}"${cfOpen(key,!lock&&sec.options.length>0&&!sec.show&&!sec.done)?' open':''}><summary class="sm">${sec.count} swim${sec.count===1?'':'s'}, by lane</summary>
-  <div class="tblwrap"><table class="cfrows">${cfHead(sec.options.length,cfAllBtn(s,e,c,sec))}${sec.rows.map(r=>cfRow(s,e,sec,r)).join('')}</table></div></details>`:'';
- return `<div class="cfsec${sec.done&&sec.count?' done':''}"><div class="cfh">${box}<div><b>${esc(sec.title)}</b> <span class="cfn">${sec.count}</span> ${state}<div class="sm meta">${esc(sec.what)}${shown}</div></div></div>${body}</div>`}
-function cfDqs(s,e,c){
- const d=c.dq,key='S'+s.n+':e'+e.event+':cf:dq',t=GALA.ticks[key],lock=!c.ready;
- if(!d.known)return '';
- const state=!d.count?'<span class="meta">no DQs</span>':d.done?`<span class="ok">confirmed ✓</span> <span class="sm">${esc(t?t.by+' · '+agoShort(t.at):'')}</span>`
-  :d.changed?'<span class="gwarn">changed since it was ticked: check it and tick again</span>':`<span class="${d.decided===d.count?'ok':'gwarn'}">${d.decided} of ${d.count} decided</span>`;
- const box=d.count?`<input type="checkbox" data-tick="${esc(key)}"${t?' checked':''}${lock||(!d.can&&!t)?' disabled':''} aria-label="Confirm the DQs" title="${esc(lock?'Tick off the Quick OCR fixes first':!d.can?'Confirm or withdraw every DQ first':'Tick when checked')}">`:'<input type="checkbox" disabled>';
- const rows=d.rows.map(r=>{const k=s.n+'|'+e.event+'|'+r.h+'|'+r.l,code=r.newCode||r.code;
-  const scan=r.scan?(()=>{const rel='sessions/S'+s.n+'/scans/'+r.scan;return ` <a class="sm" href="${esc(galaHref(rel))}#page=${esc(r.page)}" target="_blank" rel="noopener">slip, page ${esc(r.page)}</a>`})():'';
-  const dec=r.action?`<span class="${r.action==='confirm'?'ok':'gwarn'}">${r.action==='confirm'?'✓ DQ '+esc(r.newCode||r.code)+' confirmed':'DQ withdrawn'}</span>${r.reason?` <span class="sm">· ${esc(r.reason)}</span>`:''}<div class="sm">${esc(r.by||'')} · ${esc(agoShort(r.at))} <button type="button" class="sm" data-cfdq="undo">Change</button></div>`
-   :`<input name="code" value="${esc(code)}" list="dqcodes" size="6" aria-label="DQ code"> <button type="button" class="primary" data-cfdq="confirm">Confirm DQ</button> <button type="button" data-cfdq="withdraw">Withdraw</button><div><input name="reason" value="${esc(r.reason||'')}" placeholder="reason (needed to withdraw)" size="26"></div>${r.stale?'<div class="sm gwarn">the slip\'s code changed since it was decided: decide again</div>':''}<div class="sm" data-cfmsg></div>`;
-  return `<tr class="${r.action?'done':''}"><td>${esc(r.h)}</td><td>${esc(r.l)}</td><td>${esc(r.name||'–')}</td>
-   <td>${esc(r.infraction||'–')}${r.back?`<div class="sm">back: ${esc(r.back)}</div>`:''}${r.source==='sheet'?'<div class="sm gwarn">marked on the lane sheet; no slip</div>':''}${scan}</td>
-   <td class="t"><b>${esc(r.code||'–')}</b>${r.codeText?`<div class="sm">${esc(r.codeText)}</div>`:''}${r.codeNote?`<div class="sm gwarn">${esc(r.codeNote)}</div>`:''}</td>
-   <td>${r.findings.length?'<ul class="sm cff">'+r.findings.map(f=>`<li>${esc(f)}</li>`).join('')+'</ul>':''}</td>
-   <td><form class="cfdq" data-cf="${esc(k)}" autocomplete="off">${dec}</form></td></tr>`}).join('');
- const body=d.count?`<details data-cfd="${esc(key)}"${cfOpen(key,!lock&&!d.done)?' open':''}><summary class="sm">${d.count} DQ${d.count===1?'':'s'}, by heat then lane</summary>
-  <div class="tblwrap"><table class="cfrows"><tr><th>Heat</th><th>Lane</th><th>Swimmer</th><th>Rule</th><th>Code</th><th>Checks</th><th>Confirm or withdraw</th></tr>${rows}</table></div></details>`:'';
- return `<div class="cfsec${d.done&&d.count?' done':''}"><div class="cfh">${box}<div><b>DQs</b> <span class="cfn">${d.count}</span> ${state}<div class="sm meta">Each DQ with its rule and code (the code can be changed): confirm it, or withdraw it with a reason.</div></div></div>${body}</div>`}
-function cfEntries(s,e,c){
- const d=c.entries;if(!d||!d.count)return '';
- const key='S'+s.n+':e'+e.event+':cf:entries',t=GALA.ticks[key],lock=!c.ready;
- const state=d.done?`<span class="ok">confirmed ✓</span> <span class="sm">${esc(t?t.by+' · '+agoShort(t.at):'')}</span>`
-  :d.changed?'<span class="gwarn">changed since it was ticked: check it and tick again</span>':`<span class="${d.decided===d.count?'ok':'gwarn'}">${d.decided} of ${d.count} decided</span>`;
- const box=`<input type="checkbox" data-tick="${esc(key)}"${t?' checked':''}${lock||(!d.can&&!t)?' disabled':''} aria-label="Confirm the swims not entered" title="${esc(lock?'Tick off the Quick OCR fixes first':!d.can?'Decide every one first':'Tick when checked')}">`;
- const rows=d.rows.map(r=>{const k=s.n+'|'+e.event+'|'+r.h+'|'+r.l;
-  const dec=r.action==='approve'?`<span class="ok">✓ referee approves</span> <span class="sm">· ${esc(r.reason)}</span>`
-   :r.action==='noswim'?`<span class="gwarn">marked as no swim</span>${r.reason?` <span class="sm">· ${esc(r.reason)}</span>`:''}`:'';
-  const form=r.action?`${dec}<div class="sm">${esc(r.by||'')} · ${esc(agoShort(r.at))} <button type="button" class="sm" data-cfne="undo">Change</button></div>`
-   :`<input name="reason" placeholder="referee's reason (needed to approve)" size="26"> <button type="button" class="primary" data-cfne="approve">Referee approves</button> <button type="button" data-cfne="noswim">Mark as no swim</button>
-    ${r.stale?'<div class="sm gwarn">this changed since it was decided: decide again</div>':''}<div class="sm" data-cfmsg></div>`;
-  return `<tr class="${r.action?'done':''}"><td>${esc(r.h)}</td><td>${esc(r.l)}</td><td>${esc(r.name||'–')}</td><td>${esc(r.text)}</td>
-   <td class="t">${esc(r.tp||'–')}</td><td class="t">${esc(r.pb||'–')}</td><td class="t">${esc(r.med||'–')}</td><td class="t">${esc(r.final||'–')}</td>
-   <td><form class="cfdq cfne" data-cf="${esc(k)}" autocomplete="off">${form}</form></td></tr>`}).join('');
- const body=`<details data-cfd="${esc(key)}"${cfOpen(key,!lock&&!d.done)?' open':''}><summary class="sm">${d.count} swim${d.count===1?'':'s'}, by heat then lane</summary>
-  <div class="tblwrap"><table class="cfrows"><tr><th>Heat</th><th>Lane</th><th>Swimmer</th><th>Why</th><th>TP</th><th>PB</th><th>SW median</th><th>Audit</th><th>Referee</th></tr>${rows}</table></div></details>`;
- return `<div class="cfsec${d.done?' done':''}"><div class="cfh">${box}<div><b>Swims not entered</b> <span class="cfn">${d.count}</span> ${state}<div class="sm meta">A swimmer who swam a race they aren't entered in, including an entry scratched in Meet Manager: the referee approves it (with a reason), or it is marked as no swim (no result).</div></div></div>${body}</div>`}
-function cfChecks(s,e,c){
- const d=c.checks;if(!d||!d.count)return '';
- const key='S'+s.n+':e'+e.event+':cf:checks',t=GALA.ticks[key],lock=!c.ready;
- const state=d.done?`<span class="ok">confirmed ✓</span> <span class="sm">${esc(t?t.by+' · '+agoShort(t.at):'')}</span>`
-  :d.changed?'<span class="gwarn">changed since it was ticked: check it and tick again</span>':`<span class="${d.decided===d.count?'ok':'gwarn'}">${d.decided} of ${d.count} decided</span>`;
- const box=`<input type="checkbox" data-tick="${esc(key)}"${t?' checked':''}${lock||(!d.can&&!t)?' disabled':''} aria-label="Confirm the other checks" title="${esc(lock?'Tick off the Quick OCR fixes first':!d.can?'Decide every one first':'Tick when checked')}">`;
- const ST={OK:'swam',NS:'no-show',DQ:'DQ'};
- const rows=d.rows.map(r=>{const k=s.n+'|'+e.event+'|'+r.h+'|'+r.l;
-  const scans=(r.scans||[]).map(sc=>{const rel='sessions/S'+s.n+'/scans/'+sc.scan;return `<a class="sm" href="${esc(galaHref(rel))}#page=${esc(sc.page)}" target="_blank" rel="noopener">${esc(sc.label)}, page ${esc(sc.page)}</a>`}).join(' ');
-  const dec=r.action==='keep'?`<span class="ok">✓ kept as it is</span>${r.reason?` <span class="sm">· ${esc(r.reason)}</span>`:''}`
-   :r.action==='change'?`<span class="gwarn">changed to ${esc(ST[r.status]||r.status)}${r.status==='DQ'?' '+esc(r.code):''}${r.time?' '+esc(r.time):''}</span> <span class="sm">· ${esc(r.reason)}</span>`:'';
-  const form=r.action?`${dec}<div class="sm">${esc(r.by||'')} · ${esc(agoShort(r.at))} <button type="button" class="sm" data-cfck="undo">Change</button></div>`
-   :`<button type="button" class="primary" data-cfck="keep">Keep as it is</button>
-    <div class="cfchg"><select name="status" aria-label="Result"><option value="">change the result to…</option><option value="OK">swam</option><option value="NS">no-show</option><option value="DQ">DQ</option></select>
-    <input name="time" placeholder="m:ss.hh" size="8" aria-label="Time"> <input name="code" list="dqcodes" placeholder="code" size="5" aria-label="DQ code">
-    <input name="reason" placeholder="reason (needed to change)" size="22"> <button type="button" data-cfck="change">Change</button></div>
-    ${r.stale?'<div class="sm gwarn">the checks changed since it was decided: decide again</div>':''}<div class="sm" data-cfmsg></div>`;
-  return `<tr class="${r.action?'done':''}"><td>${esc(r.h)}</td><td>${esc(r.l)}</td><td>${esc(r.name||'–')}</td>
-   <td><ul class="sm cff">${r.checks.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${scans}</td>
-   <td class="t">${esc(r.inFile||'–')}</td><td class="t">${esc(r.tp||'–')}</td><td class="t">${esc(r.pb||'–')}</td><td class="t">${esc(r.med||'–')}</td>
-   <td><form class="cfdq cfck" data-cf="${esc(k)}" autocomplete="off">${form}</form></td></tr>`}).join('');
- const body=`<details data-cfd="${esc(key)}"${cfOpen(key,!lock&&!d.done)?' open':''}><summary class="sm">${d.count} swim${d.count===1?'':'s'}, by heat then lane</summary>
-  <div class="tblwrap"><table class="cfrows"><tr><th>Heat</th><th>Lane</th><th>Swimmer</th><th>Check</th><th>Merge file</th><th>TP</th><th>PB</th><th>SW median</th><th>Keep or change</th></tr>${rows}</table></div></details>`;
- return `<div class="cfsec${d.done?' done':''}"><div class="cfh">${box}<div><b>Other checks</b> <span class="cfn">${d.count}</span> ${state}<div class="sm meta">What isn't about reading the paperwork: several Gen7 races for a heat, the lane sheet and Gen7 disagreeing on whether a lane swam. Keep each result as it is, or change it with a reason.</div></div></div>${body}</div>`}
-function cfRows(s,e){
- const c=e.confirm;if(!c)return '';
- const ck=c.checks||{count:0},ne=c.entries||{count:0},secs=c.sections.filter(x=>x.key!=='nomatch'||x.count),need=secs.filter(x=>x.count).length+(c.dq.count?1:0)+(ck.count?1:0)+(ne.count?1:0);
- const done=secs.filter(x=>x.count&&x.done).length+(c.dq.count&&c.dq.done?1:0)+(ck.count&&ck.done?1:0)+(ne.count&&ne.done?1:0),key='S'+s.n+':e'+e.event+':cf';
- const head=c.complete?`<span class="ok">all confirmed ✓</span>${e.status==='audited'?' · the merge results and audit are written':' · the merge results and audit are being written'}`
-  :!c.ready?'<span class="gwarn">tick off the Quick OCR fixes first</span>':`<span class="gwarn">${done} of ${need} confirmed</span> · the merge results and audit are written once all are`;
- return `<tr class="qfrow cfrow"><td></td><td colspan="10"><details data-cfd="${esc(key)}"${cfOpen(key,c.ready&&!c.complete)?' open':''}><summary>Confirmations for event ${e.event} · ${head}</summary>
-  ${c.watchrule?'<div class="sm meta">This session\'s results were published with the rule before gala-ocr 1.6.13: where TP and PB agree but the SW median doesn\'t, the SW median was used. Those swims are set to SW median (“Glitch - used SW Median as it was better”).</div>':''}
-  <div class="cfwrap${c.ready?'':' locked'}">${cfDqs(s,e,c)}${cfEntries(s,e,c)}${cfChecks(s,e,c)}${secs.map(x=>cfSection(s,e,c,x)).join('')}</div></details></td></tr>`}
-function cfForm(el){const f=el&&(el.form||(el.closest&&el.closest('form')));return f&&f.matches('form.cffix,form.cfdq')?f:null}
-document.addEventListener('change',ev=>{const fm=cfForm(ev.target);if(!fm||!fm.matches('.cffix'))return;fm.dataset.dirty='1';
- if(ev.target.name==='pick'){const o=fm.querySelector('[data-cfother]');if(o)o.hidden=ev.target.value===fm.dataset.default;
-  const r=fm.querySelector('input[name=reason]');if(r){if(!o)r.hidden=ev.target.value===fm.dataset.default;if(ev.target.value!==fm.dataset.default)r.focus()}
-  const tr=ev.target.closest('tr');tr.querySelectorAll('td.cfpick,td.cfsug').forEach(td=>td.classList.remove('cfpick','cfsug'));ev.target.closest('td').classList.add('cfsug')}});
-document.addEventListener('input',ev=>{const fm=cfForm(ev.target);if(!fm)return;fm.dataset.dirty='1';
- if(/^sw[123]$/.test(ev.target.name)&&fm.matches('.cffix')){const rb=fm.querySelector('input[name=pick][value=time]');   // editing an SW time picks the override
-  if(rb&&!rb.checked){rb.checked=true;rb.dispatchEvent(new Event('change',{bubbles:true}));ev.target.focus()}
-  const v=[1,2,3].map(c=>hund((fm.querySelector('input[name=sw'+c+']')||{}).value||'')),m=cfSwMedian(v),out=fm.querySelector('[data-cfmed]');
-  if(out)out.textContent=m==null?'–':cfHstr(m)}});
-function cfSend(fm,body){const [n,event,heat,lane]=fm.dataset.cf.split('|'),msg=fm.querySelector('[data-cfmsg]');
- return galaPost('/api/gala/confirm',Object.assign({session:+n,event:+event,heat:+heat,lane:+lane},body)).then(()=>{delete fm.dataset.dirty;document.activeElement&&document.activeElement.blur();galaSig='';loadGala()})
-  .catch(err=>{if(msg)msg.textContent=err.message;else galaNotice(err.message,'error')})}
-document.addEventListener('submit',ev=>{const fm=ev.target.closest('form.cffix');if(!fm)return;ev.preventDefault();
- const pick=([...fm.elements].find(x=>x.name==='pick'&&x.checked)||{}).value||fm.dataset.default,reason=((fm.querySelector('input[name=reason]')||{}).value||'').trim(),msg=fm.querySelector('[data-cfmsg]');
- const watches={};
- if(pick==='time'){for(const c of [1,2,3]){const el=fm.querySelector('input[name=sw'+c+']'),t=(el&&el.value||'').trim();
-   if(t&&!/^(\d{1,2}:)?\d{1,2}\.\d{2}$/.test(t)){msg.textContent='SW'+c+': type the time like 1:05.32 or 35.10, or clear it to delete it';el.focus();return}watches[c]=t}
-  if(!Object.values(watches).some(Boolean)){msg.textContent='Keep at least one SW time';return}}
- if(pick!==fm.dataset.default&&!reason){msg.textContent='Give a reason for '+PICK_TXT[pick]+' (not '+PICK_TXT[fm.dataset.default]+')';fm.querySelector('input[name=reason]').focus();return}
- cfSend(fm,Object.assign({kind:'line',pick,reason},pick==='time'?{watches}:{}))});
-document.addEventListener('click',async ev=>{const b=ev.target.closest('[data-cfall]');if(!b)return;
- const [n,event,key]=b.dataset.cfall.split('|'),s=(GALA.sessions||[]).find(x=>x.n===+n),e=s&&s.events.find(x=>x.event===+event);
- const sec=e&&e.confirm&&e.confirm.sections.find(x=>x.key===key);if(!sec)return;
- const todo=cfTodo(sec),vals=r=>({tp:r.tp,pb:r.pb,sw:r.med}),sug=[...new Set(todo.map(r=>PICK_TXT[r.default]))].join(' or ');
- const moves=todo.filter(r=>r.final&&hund(vals(r)[r.default])!==hund(r.final)).length;
- const left=sec.rows.filter(r=>r.stale&&r.pick&&r.pick!==r.default).length;
- if(!todo.length)return;
- const o={title:`Confirm all in ${sec.title}?`,
-  text:`Event ${event}: the ${todo.length} swim${todo.length===1?'':'s'} not confirmed yet ${todo.length===1?'is':'are'} confirmed with the suggested value (${sug}).`
-   +(moves?` For ${moves} of them that isn't the audit's time, so the final time changes.`:'')
-   +' Swims already confirmed keep their value.'+(left?` ${left} swim${left===1?'':'s'} whose times changed since another value was picked ${left===1?'is':'are'} left for you to confirm.`:''),
-  check:left?'':'Tick the section as confirmed too',checked:true,ok:'Confirm all',cancel:'Cancel'};
- if(!await galaDialog(o))return;
- b.disabled=true;
- try{await galaPost('/api/gala/confirm',{session:+n,event:+event,kind:'all',key});
-  if(o.checked&&!left)await galaPost('/api/gala/tick',{key:'S'+n+':e'+event+':cf:'+key,checked:true});
-  galaNotice(`${sec.title}: ${todo.length} swim${todo.length===1?'':'s'} confirmed`,'ok')}
- catch(err){galaNotice(err.message,'error')}
- galaSig='';loadGala()});
-document.addEventListener('click',ev=>{const b=ev.target.closest('[data-cfne]');if(!b)return;
- const fm=b.closest('form.cfne'),act=b.dataset.cfne,msg=fm.querySelector('[data-cfmsg]'),reason=((fm.querySelector('[name=reason]')||{}).value||'').trim();
- if(act==='undo'){cfSend(fm,{kind:'entry',action:''});return}
- if(act==='approve'&&!reason){msg.textContent='Give the referee\'s reason for approving it';fm.querySelector('[name=reason]').focus();return}
- cfSend(fm,{kind:'entry',action:act,reason})});
-document.addEventListener('click',ev=>{const b=ev.target.closest('[data-cfck]');if(!b)return;
- const fm=b.closest('form.cfck'),act=b.dataset.cfck,msg=fm.querySelector('[data-cfmsg]'),v=n=>((fm.querySelector('[name='+n+']')||{}).value||'').trim();
- if(act==='undo'){cfSend(fm,{kind:'check',action:''});return}
- if(act==='keep'){cfSend(fm,{kind:'check',action:'keep',reason:v('reason')});return}
- const status=v('status'),time=v('time'),code=v('code'),reason=v('reason');
- if(!status){msg.textContent='Pick the result: swam, no-show or DQ';return}
- if(status==='OK'&&!/^(\d{1,2}:)?\d{1,2}\.\d{2}$/.test(time)){msg.textContent='A swim needs its time, like 1:05.32';return}
- if(status==='DQ'&&!code){msg.textContent='A DQ needs its code';return}
- if(!reason){msg.textContent='Give the reason the result is changed';return}
- cfSend(fm,{kind:'check',action:'change',status,time,code,reason})});
-document.addEventListener('click',ev=>{
- const u=ev.target.closest('[data-cfundo]');if(u){cfSend(u.closest('form.cffix'),{kind:'line',pick:''});return}
- const b=ev.target.closest('[data-cfdq]');if(!b)return;const fm=b.closest('form.cfdq'),act=b.dataset.cfdq,msg=fm.querySelector('[data-cfmsg]');
- if(act==='undo'){cfSend(fm,{kind:'dq',action:''});return}
- const code=((fm.querySelector('input[name=code]')||{}).value||'').trim(),reason=((fm.querySelector('input[name=reason]')||{}).value||'').trim();
- if(act==='confirm'&&!code){msg.textContent='A DQ needs its code';return}
- if(act==='withdraw'&&!reason){msg.textContent='Give the reason the DQ is withdrawn';fm.querySelector('input[name=reason]').focus();return}
- cfSend(fm,{kind:'dq',action:act,code,reason})});
 
 // ---- views
 if(location.hash==='#settings')location.hash='#users';
@@ -6897,7 +5790,7 @@ let filter=store('qa-filter')||'unresolved';const expanded=new Set();
 const SHOW_LAST=2,openAns=new Set(),closedAns=new Set();
 function peek(t){t=String(t||'').replace(/!\[([^\]]*)\]\([^)]*\)/g,'[image: $1]').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1')
  .replace(/```[\s\S]*?(```|$)/g,' [code] ').replace(/^\s*#+\s+/gm,'').replace(/[`*]/g,'').replace(/^\s*&gt;\s?|^\s*>\s?/gm,'').replace(/\s+/g,' ').trim();return t.length>140?t.slice(0,137)+'…':t}
-const FILTERS=[['unresolved','Unresolved'],['open','Open'],['answered','Answered'],['on_hold','On hold'],['resolved','Resolved'],['portal','Portal questions'],['all','All']];
+const FILTERS=[['unresolved','Unresolved'],['open','Open'],['answered','Answered'],['on_hold','On hold'],['resolved','Resolved'],['all','All']];
 function tabs(){$('#tabs').innerHTML=FILTERS.map(([k,l])=>`<button data-f="${k}" class="${k===filter?'on':''}">${l}</button>`).join('');}
 $('#tabs').onclick=e=>{const f=e.target.dataset.f;if(f){filter=f;store('qa-filter',f);tabs();load()}};
 function card(q){const open=expanded.has(q.id);const forMe=me()&&q.status==='open'&&(q.to===me()||q.to==='anyone')&&q.author!==me();
@@ -7021,9 +5914,7 @@ async function load(){
   refocus=a.dataset.draft;
  }
  const drafts={};document.querySelectorAll('[data-draft]').forEach(t=>{if(t.value)drafts[t.dataset.draft]=t.value});
- try{let [{questions},{people}]=await Promise.all([api('/api/questions?status='+(filter==='portal'?'all':filter)),api('/api/people')]);
-  // the questions the portal asks (author portal) have a tab of their own; the status tabs show the team's
-  questions=questions.filter(q=>filter==='all'||(filter==='portal')===(q.author==='portal'));
+ try{const [{questions},{people}]=await Promise.all([api('/api/questions?status='+filter),api('/api/people')]);
   $('#people').innerHTML=people.map(p=>`<option value="${esc(p)}">`).join('');
   QUESTIONS=questions;questions.forEach(q=>noteDocs(q.documents||[]));
   $('#list').innerHTML=questions.length?questions.map(card).join(''):'<div class="empty">No questions here.</div>';

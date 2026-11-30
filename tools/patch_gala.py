@@ -8,7 +8,7 @@ import re
 import sys
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src")
-VERSION = "0.16.2"
+VERSION = "0.16.3"
 s = open(sys.argv[1], encoding="utf-8").read()
 piece = lambda name: open(os.path.join(SRC, name), encoding="utf-8").read()  # noqa: E731
 
@@ -70,7 +70,7 @@ sub('''            if path == "/api/board/update":
                 return self._json(200, {"ok": True, "update": self.server.updater.start(self._who(q))})
             if path == "/api/gala/upload":
                 return self._gala_upload(q)
-            if path in ("/api/gala/tick", "/api/gala/auto", "/api/gala/ask", "/api/gala/move", "/api/gala/session", "/api/gala/fix", "/api/gala/confirm", "/api/gala/recheck",
+            if path in ("/api/gala/tick", "/api/gala/auto", "/api/gala/ask", "/api/gala/move", "/api/gala/session", "/api/gala/fix", "/api/gala/recheck",
                         "/api/gala/restart", "/api/gala/archive-delete", "/api/gala/archive-restore", "/api/gala/update", "/api/gala/split"):
                 return self._gala_post(path, q)''')
 # the web terminal through the portal (/terminal/ro/, /terminal/rw/, the admin key) is part of the QA board itself
@@ -132,12 +132,6 @@ sub("""function docUrl(u,kind){ // a link to one of this board's documents (rela
 """)
 sub("(?:https?:\\/\\/|\\/api\\/docs\\/)[^\\s)]+)", "(?:https?:\\/\\/|\\/api\\/docs\\/|\\/api\\/gala\\/)[^\\s)]+)")
 
-# the questions the portal asks get a tab of their own (Portal questions); the status tabs show the team's questions
-sub("const FILTERS=[['unresolved','Unresolved'],['open','Open'],['answered','Answered'],['on_hold','On hold'],['resolved','Resolved'],['all','All']];",
-    "const FILTERS=[['unresolved','Unresolved'],['open','Open'],['answered','Answered'],['on_hold','On hold'],['resolved','Resolved'],['portal','Portal questions'],['all','All']];")
-sub("api('/api/questions?status='+filter),api('/api/people')]);\n  $('#people')",
-    "api('/api/questions?status='+(filter==='portal'?'all':filter)),api('/api/people')]);\n  // the questions the portal asks (author portal) have a tab of their own; the status tabs show the team's\n  questions=questions.filter(q=>filter==='all'||(filter==='portal')===(q.author==='portal'));\n  $('#people')")
-sub("try{const [{questions},{people}]=await Promise.all([api('/api/questions?status='+", "try{let [{questions},{people}]=await Promise.all([api('/api/questions?status='+")
 # the board's own browser dialogs (the terminal address) become page dialogs too
 sub("""function changeTermUrl(){const v=prompt('Address of this board\\'s Claude Code terminal (as your browser reaches it, e.g. through the SSH tunnel):',termUrl());
  if(v===null)return;const t=v.trim();
