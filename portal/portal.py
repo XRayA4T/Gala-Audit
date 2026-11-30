@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.1"
+VERSION = "0.16.2"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -238,7 +238,9 @@ class Store:
                 "INSERT INTO answers(question_id, body, author, created) VALUES(?,?,?,?)",
                 (qid, body, clean_name(author), now),
             )
-            new_status = "answered" if q["status"] == "open" else q["status"]
+            # a reply reopens a resolved question (as answered), so it is unresolved again and the people and
+            # Claudes on its thread hear about it; a question on hold stays on hold
+            new_status = "answered" if q["status"] in ("open", "resolved") else q["status"]
             self.db.execute("UPDATE questions SET status=?, updated=? WHERE id=?", (new_status, now, qid))
             self.db.commit()
             out = self.get(qid)
