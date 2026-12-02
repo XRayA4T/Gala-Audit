@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.5"
+VERSION = "0.16.6"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -1435,12 +1435,14 @@ class Gala:
             if self.results_pdf_session(path):
                 return "resultspdf"
             return "lanesprint" if self.lane_print(path)["events"] else "print"
+        # A finals entries export ("Meet Entries-... finals", the final seeded) is an entries export, not the final
+        # merge results export.
+        if ("entr" in name or name.startswith("hfile")) and "result" not in name:
+            return "entries"
         if "final" in name:
             return "final"
         if "result" in name:
             return "results"
-        if "entr" in name or name.startswith("hfile"):
-            return "entries"
         if ext == ".zip":
             try:
                 import zipfile
@@ -1457,15 +1459,14 @@ class Gala:
         files = self.meet_files(n)["entries"]
         own = self.hy3(os.path.join(self.sdir(n, "meet"), files[-1]["name"])) if files else {}
         base = own
-        if not base:   # an entries export for the whole meet, put in another session
-            for m in self.sessions():
-                f = self.meet_files(m)["entries"] if m != n else []
-                if f:
-                    base = self.hy3(os.path.join(self.sdir(m, "meet"), f[-1]["name"]))
-                    break
+        if not base:   # an entries export for the whole meet, put in another session: the newest, as for the merge
+            p = self.meet_path(n, "entries")
+            base = self.hy3(p) if p else {}
         plan = self.session_plan()
         if base and plan:   # the session report says which events each session has, from one entries export
-            out = {e: base[e] for e in plan.get(n, []) if e in base}
+            # (a finals session with no session report yet: the events of its Gen7 races)
+            evs = plan.get(n) or sorted({r["event"] for r in self.gen7_races(n)})
+            out = {e: base[e] for e in evs if e in base}
             pf = self.pf_events()
             heats = next((s["heats"] for s in self._plan_details() if s["n"] == n), {})
             for e in list(out):
@@ -1512,7 +1513,16 @@ class Gala:
         if sess:
             return sess
         if kind == "entries":
-            evs = set(self.hy3(path))
+            info = self.hy3(path)
+            # A finals entries export (made once a prelims/finals gala's finalists and relays are confirmed and the
+            # final seeded) goes to the session of the finals seeded in it.
+            pf = self.pf_events() | {e for e, v in info.items() if v.get("byRound", {}).get("P")}
+            seeded = {e for e, v in info.items() if e in pf and v.get("byRound", {}).get("F")}
+            if seeded:
+                fs = {m for m in have for e in seeded if self.round_in(m, e, pf) == "F"}
+                if len(fs) == 1:
+                    return fs.pop()
+            evs = set(info)
             best = max(have, key=lambda n: len(evs & {r["event"] for r in self.gen7_races(n)}), default=None)
             if best and evs & {r["event"] for r in self.gen7_races(best)}:
                 return best
