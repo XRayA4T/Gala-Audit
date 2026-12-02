@@ -59,9 +59,9 @@ on), only for what needs eyes:
   infraction; don't read scans or run scripts.
 - **Fix the transcription files**: validate_cache.py found problems; fix those files (re-read only those pages).
 
-DQ codes come from the full FINA list in the plugin, `plugins/gala-ocr/skills/gala-audit/data/dqcodesFINA.txt`
-(the gala-audit skill's `data/` folder), unless the session's `meet/` folder has the meet's own list (a `.txt`);
-the questions say which. The session merge results and the final audit are written by the portal too.
+DQ codes come from the standard list, the full FINA list in the plugin,
+`plugins/gala-ocr/skills/gala-audit/data/dqcodesFINA.txt` (the gala-audit skill's `data/` folder), at every gala
+(raymond, #70: if it ever changes, the whole portal is updated). A `.txt` in `meet/` is not a DQ code list. The session merge results and the final audit are written by the portal too.
 
 **Prelims/finals galas** (gala-ocr 1.7.0, question #70, plan doc 25): an event can be swum as **prelims** in one
 session and its **final** in a later one (the session reports' Round column says which; a final is swum as one heat

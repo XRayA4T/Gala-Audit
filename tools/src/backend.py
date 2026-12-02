@@ -1542,8 +1542,8 @@ class Gala:
 
     def question(self, key, n):
         """(title, body) for a piece of work, or None if it doesn't apply (yet). Every audit_report, merge_results
-        and final_audit command gets --codes when the session has the meet's own DQ code list; otherwise the
-        scripts use the full FINA list in the plugin."""
+        and final_audit command uses the standard DQ code list, the full FINA list in the plugin (raymond, #70: one
+        list for every gala; a .txt in meet/ is no longer used)."""
         q = self._question(key, n)
         if not q:
             return q
@@ -1557,15 +1557,9 @@ class Gala:
             q = (q[0], body + ("\n\nFixes made in the portal: `%s` (%d swims). It is passed to merge_results.py and "
                                "audit_report.py as `--fixes` (plugin 1.6.3+): result fixes, watches accepted or captured "
                                "by hand, swimmers chosen for written-in names. Don't edit it." % (fx, len(self.fixes(n)))))
-        own = self.meet_files(n)["codes"]
-        if own:
-            path = self.P(n, "meet", own[-1]["name"])
-            body = re.sub(r"(`(?:audit_report|merge_results|final_audit)\.py [^`]*)`", lambda m: '%s --codes "%s"`' % (m.group(1), path), q[1])
-            note = ("\n\nDQ codes: use the meet's own list `%s` (passed to the scripts as `--codes`)." % path)
-        else:
-            body = q[1]
-            note = ("\n\nDQ codes: the full FINA list is in the plugin, `%s` (the gala-audit skill's `data/` folder; "
-                    "the scripts use it by default)." % self.FINA_CODES)
+        body = q[1]
+        note = ("\n\nDQ codes: the standard list, the full FINA list in the plugin, `%s` (the gala-audit skill's "
+                "`data/` folder; the scripts use it by default)." % self.FINA_CODES)
         if re.search(r"(?i)\bDQ\b", body):
             body += note
         return q[0], body
@@ -1781,9 +1775,6 @@ class Gala:
         out = []
         if fixes and os.path.exists(self.fixes_file(n)) and self.fixes(n):
             out += ["--fixes", self.fixes_file(n)]
-        own = self.meet_files(n)["codes"]
-        if codes and own:
-            out += ["--codes", os.path.join(self.sdir(n, "meet"), own[-1]["name"])]
         hand = sorted(int(m.group(1)) for k in self.state["ticks"]
                       for m in [re.fullmatch(r"S%d:e(\d+):handtimes" % n, k)] if m)
         if hand:   # events timed by hand only (gala-ocr 1.6.10+)
@@ -1918,7 +1909,7 @@ class Gala:
             + [[f["name"], f["mtime"]] for f in slips] + [["codes", sorted((k, str(v)) for k, v in codes.items()
                                                            if k in {f["name"] for f in slips})]] \
             + [[k, [[f["name"], f["mtime"]] for f in [self.meet_wide(n, k)[1]] if f]] for k in ("entries", "results")] \
-            + [["codes", [[f["name"], f["mtime"]] for f in meet["codes"][-1:]]]] \
+            + [["codes", []]] \
             + [["notSwum", ev.get("notSwum") or []]] + [["confirmed", self.confirm_digest(n, e)]] \
             + [["prelims", [prelims, os.path.getmtime(prelims)] if prelims else None], ["ageGroups", self.age_groups()]]
         return {"complete": not missing, "missing": missing, "read": read, "uncoded": uncoded, "ev": ev,
@@ -2631,14 +2622,10 @@ class Gala:
                                                           ("done" if ok else "failed")))
 
     def code_list(self, n):
-        """The DQ codes to choose from: the meet's own list in meet/ if there is one, else the plugin's FINA list."""
-        own = self.meet_files(n)["codes"]
-        if own:
-            path = os.path.join(self.sdir(n, "meet"), own[-1]["name"])
-        else:
-            import glob
-            found = glob.glob(os.path.expanduser("~/.claude/plugins/**/gala-audit/data/dqcodesFINA.txt"), recursive=True)
-            path = max(found, key=os.path.getmtime) if found else None
+        """The DQ codes to choose from: the standard list, the plugin's FINA list (one list for every gala)."""
+        import glob
+        found = glob.glob(os.path.expanduser("~/.claude/plugins/**/gala-audit/data/dqcodesFINA.txt"), recursive=True)
+        path = max(found, key=os.path.getmtime) if found else None
         if not path:
             return {"source": None, "codes": []}
 

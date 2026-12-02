@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.7"
+VERSION = "0.16.8"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -2212,8 +2212,8 @@ class Gala:
 
     def question(self, key, n):
         """(title, body) for a piece of work, or None if it doesn't apply (yet). Every audit_report, merge_results
-        and final_audit command gets --codes when the session has the meet's own DQ code list; otherwise the
-        scripts use the full FINA list in the plugin."""
+        and final_audit command uses the standard DQ code list, the full FINA list in the plugin (raymond, #70: one
+        list for every gala; a .txt in meet/ is no longer used)."""
         q = self._question(key, n)
         if not q:
             return q
@@ -2227,15 +2227,9 @@ class Gala:
             q = (q[0], body + ("\n\nFixes made in the portal: `%s` (%d swims). It is passed to merge_results.py and "
                                "audit_report.py as `--fixes` (plugin 1.6.3+): result fixes, watches accepted or captured "
                                "by hand, swimmers chosen for written-in names. Don't edit it." % (fx, len(self.fixes(n)))))
-        own = self.meet_files(n)["codes"]
-        if own:
-            path = self.P(n, "meet", own[-1]["name"])
-            body = re.sub(r"(`(?:audit_report|merge_results|final_audit)\.py [^`]*)`", lambda m: '%s --codes "%s"`' % (m.group(1), path), q[1])
-            note = ("\n\nDQ codes: use the meet's own list `%s` (passed to the scripts as `--codes`)." % path)
-        else:
-            body = q[1]
-            note = ("\n\nDQ codes: the full FINA list is in the plugin, `%s` (the gala-audit skill's `data/` folder; "
-                    "the scripts use it by default)." % self.FINA_CODES)
+        body = q[1]
+        note = ("\n\nDQ codes: the standard list, the full FINA list in the plugin, `%s` (the gala-audit skill's "
+                "`data/` folder; the scripts use it by default)." % self.FINA_CODES)
         if re.search(r"(?i)\bDQ\b", body):
             body += note
         return q[0], body
@@ -2451,9 +2445,6 @@ class Gala:
         out = []
         if fixes and os.path.exists(self.fixes_file(n)) and self.fixes(n):
             out += ["--fixes", self.fixes_file(n)]
-        own = self.meet_files(n)["codes"]
-        if codes and own:
-            out += ["--codes", os.path.join(self.sdir(n, "meet"), own[-1]["name"])]
         hand = sorted(int(m.group(1)) for k in self.state["ticks"]
                       for m in [re.fullmatch(r"S%d:e(\d+):handtimes" % n, k)] if m)
         if hand:   # events timed by hand only (gala-ocr 1.6.10+)
@@ -2588,7 +2579,7 @@ class Gala:
             + [[f["name"], f["mtime"]] for f in slips] + [["codes", sorted((k, str(v)) for k, v in codes.items()
                                                            if k in {f["name"] for f in slips})]] \
             + [[k, [[f["name"], f["mtime"]] for f in [self.meet_wide(n, k)[1]] if f]] for k in ("entries", "results")] \
-            + [["codes", [[f["name"], f["mtime"]] for f in meet["codes"][-1:]]]] \
+            + [["codes", []]] \
             + [["notSwum", ev.get("notSwum") or []]] + [["confirmed", self.confirm_digest(n, e)]] \
             + [["prelims", [prelims, os.path.getmtime(prelims)] if prelims else None], ["ageGroups", self.age_groups()]]
         return {"complete": not missing, "missing": missing, "read": read, "uncoded": uncoded, "ev": ev,
@@ -3301,14 +3292,10 @@ class Gala:
                                                           ("done" if ok else "failed")))
 
     def code_list(self, n):
-        """The DQ codes to choose from: the meet's own list in meet/ if there is one, else the plugin's FINA list."""
-        own = self.meet_files(n)["codes"]
-        if own:
-            path = os.path.join(self.sdir(n, "meet"), own[-1]["name"])
-        else:
-            import glob
-            found = glob.glob(os.path.expanduser("~/.claude/plugins/**/gala-audit/data/dqcodesFINA.txt"), recursive=True)
-            path = max(found, key=os.path.getmtime) if found else None
+        """The DQ codes to choose from: the standard list, the plugin's FINA list (one list for every gala)."""
+        import glob
+        found = glob.glob(os.path.expanduser("~/.claude/plugins/**/gala-audit/data/dqcodesFINA.txt"), recursive=True)
+        path = max(found, key=os.path.getmtime) if found else None
         if not path:
             return {"source": None, "codes": []}
 
@@ -6530,7 +6517,6 @@ table.cfrows td.cfbig{color:#b45309;background:rgba(180,83,9,.12);font-weight:70
   <tr><td>Printed lane sheets (Meet Manager PDF, not a scan)</td><td><code>S1 Lane Sheets print.pdf</code></td><td>Recognised by what's in it; bring it in before the session's first event.</td></tr>
   <tr><td>Meet Manager's final merge results export (for the final audit)</td><td><code>S1 Merge Meet Results final.hy3</code></td><td><code>Results</code> and <code>final</code> in the name. Don't put <code>final</code> in any other export's name unless it also says <code>Entries</code>.</td></tr>
   <tr><td>Printed results (Meet Manager PDF)</td><td>Any name</td><td>Recognised by its "Results - Session 1" heading.</td></tr>
-  <tr><td>The meet's own DQ code list</td><td><code>S1 DQ codes.txt</code></td><td>A <code>.txt</code> file; without one the FINA list is used.</td></tr>
   </tbody></table>
   <p class="meta">A file that can't be placed is listed under <b>Not sorted</b> on this page, with a Move button.</p>
  </details>
@@ -6874,7 +6860,7 @@ function renderChecklist(){setTimeout(swAll,0);
   <div class="cl-sec">During and after the session</div>
   ${clRow(s,'S'+s.n+':dq','DQ slips','The referees\' DQ slips, scanned (name the file with "DQ"). Claude reads each batch as it arrives.',scanFound(dq),'S'+s.n+'/scans')}
   ${clRow(s,'S'+s.n+':etd','ETD programme','The programme with the Gen7 race numbers written by each heat (name the file with "ETD"). Needed for combined events and re-started heats.',scanFound(etd),'S'+s.n+'/scans')}
-  ${clRow(s,'S'+s.n+':codes','DQ codes','Each slip\'s code, given by Claude from '+(s.meet.codes.length?'the meet\'s own list ('+link(s,'meet',s.meet.codes[s.meet.codes.length-1])+')':'the full FINA list in the plugin (<code>gala-audit/data/dqcodesFINA.txt</code>); drop a <code>.txt</code> with the meet\'s own list in the inbox to use that instead')+'. Codes it wasn\'t sure of need the referee\'s OK.',s.dqCodes?[link(s,'ocr','dq-codes.json')]:[],null,true)}
+  ${clRow(s,'S'+s.n+':codes','DQ codes','Each slip\'s code, given by Claude from the standard DQ code list (the full FINA list in the plugin, <code>gala-audit/data/dqcodesFINA.txt</code>). Codes it wasn\'t sure of need the referee\'s OK.',s.dqCodes?[link(s,'ocr','dq-codes.json')]:[],null,true)}
   ${clRow(s,'S'+s.n+':merged','Session merge results (all events)','Written by Claude once every event is audited: one file with the whole session, and the session report.',s.merged.map(n=>link(s,'reports',n)).concat(s.sessionReport?['session report: '+link(s,'reports',s.sessionReport)]:[]),null,true)}
   ${clRow(s,'S'+s.n+':mmfinal','Final merge results export','Exported from Meet Manager after the audited results were imported and finalised (name it with "final").',s.meet.final.map(n=>link(s,'meet',n)),'S'+s.n+'/meet')}
   ${clRow(s,'S'+s.n+':resultspdf','Results (Meet Manager PDF)','Meet Manager\'s printed Results for the session, after the final results are in. With the final export, the final audit then has a <b>Results exceptions</b> section: every swim where our merge results, the final export and the printed results don\'t all agree.',(s.meet.resultspdf||[]).map(n=>link(s,'meet',n)),'S'+s.n+'/meet')}
