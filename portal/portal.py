@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.4"
+VERSION = "0.16.5"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -689,8 +689,8 @@ EVENT_RX = re.compile(r"(?i)(?:\bevent|\bevt|\bev|(?<![a-z0-9])e)\s*[-_#.]?\s*(\
 GEN7_RX = re.compile(r"Event:\s*(\d+)\s+Heat:\s*(\d+)\s+Race\s*#\s*(\d+)")   # \s also matches line breaks
 GEN7_TIME = re.compile(r"(?<![\d:.])(?:\d{1,2}:)?\d{2}\.\d{2}(?![\d.])")   # a swim time on a Gen7 race
 GEN7_SESSION = re.compile(r"Session:\s*(\d+)")
-OCR_LANE = re.compile(r"-event0*(\d+)-lane(\d+)-p\d+\.json$", re.I)
-OCR_SLIP = re.compile(r"-event0*(\d+)-heat\d+-lane\d+-p\d+\.json$", re.I)
+OCR_LANE = re.compile(r"-event0*(\d+)[PFS]?-lane(\d+)-p\d+\.json$", re.I)   # 306S: a swim-off's sheets (gala-ocr 1.7.0)
+OCR_SLIP = re.compile(r"-event0*(\d+)[PFS]?-heat\d+-lane\d+-p\d+\.json$", re.I)
 OCR_PAGE = re.compile(r"-p(\d{3,4})\.json$", re.I)
 MEET_EXT = (".zip", ".hy3", ".cl2", ".ev3", ".hyv")
 CLAUDE_WHO = "gala-claude"
@@ -699,6 +699,17 @@ STAMP = "<YYYY-MM-DD_HHMM>"
 STAMP_NOTE = ("Put the date and time you write it in the file name in place of `%s` (e.g. `2026-11-08_1532`, from "
               "`date +%%Y-%%m-%%d_%%H%%M`), and use that same file name below." % STAMP)
 SETTLE = 6   # seconds a new file's size and time must stay the same before it is taken (it may still be copying)
+
+
+def round_of(desc):
+    """The round in a Meet Manager or Gen7 event title or session report row: "P" (Prelims, Heats), "S" (Swim-off),
+    "F" (Finals), or ""."""
+    d = (desc or "").strip().lower()
+    return "P" if re.search(r"\b(prelims?|heats)$|^(prelims?|heats)\b", d) else \
+        "S" if re.search(r"swim[ -]?offs?", d) else "F" if re.search(r"\bfinals?$|^finals?\b", d) else ""
+
+
+ROUND_WORD = {"P": "Prelims", "F": "Final", "S": "Swim-off", "": ""}
 
 
 def _first(m):
@@ -1117,8 +1128,9 @@ class Gala:
         return self._cached("lanesprint", path, run) or {"events": [], "sheets": 0, "heats": {}, "lanes": {}}
 
     def session_report(self, path):
-        """Meet Manager's Session Report (one per gala): {sessions: [{n, name, events: [in swim order], heats: {e: n}}]};
-        no sessions if the PDF isn't one."""
+        """Meet Manager's Session Report: {sessions: [{n, name, day, events: [in swim order], heats: {e: n},
+        rounds: {e: "P"|"F"|"S"}}]}; no sessions if the PDF isn't one. A gala with prelims and finals prints one for
+        its prelims sessions first and one for each finals session once it is seeded; session_plan() joins them."""
         def run(p):
             try:
                 txt = self._tool(["pdftotext", "-layout"], p, 60)
@@ -1130,17 +1142,24 @@ class Gala:
             for ln in txt.splitlines():
                 m = re.match(r"\s*Session:\s*(\d{1,2})\s*(.*?)\s*$", ln)
                 if m:
-                    cur = {"n": int(m.group(1)), "name": m.group(2), "events": [], "heats": {}}
+                    cur = {"n": int(m.group(1)), "name": m.group(2), "events": [], "heats": {}, "rounds": {}, "day": None}
                     out.append(cur)
                     continue
-                m = re.match(r"\s*[A-Za-z][A-Za-z ]*?\s+(\d{1,4})\s+\S.*?\s{2,}(\d+)\s+(\d+)\s+\d{1,2}:\d\d\s*[AP]M", ln)
+                m = re.match(r"\s*Day of Meet:\s*(\d+)", ln)
                 if m and cur is not None:
-                    e = int(m.group(1))
+                    cur["day"] = int(m.group(1))
+                    continue
+                # "Prelims  101 Women 14 & Over 50 Freestyle   58   8   05:00 PM"; a relay has a flag after its heats
+                # ("5   1 u   07:38 PM"); a swim-off's event has an S ("306S").
+                m = re.match(r"\s*([A-Za-z][A-Za-z -]*?)\s+(\d{1,4})S?\s+\S.*?\s{2,}(\d+)\s+(\d+)(?:\s+[a-z])?\s+\d{1,2}:\d\d\s*[AP]M", ln)
+                if m and cur is not None:
+                    e = int(m.group(2))
                     if e not in cur["events"]:
                         cur["events"].append(e)
-                        cur["heats"][e] = int(m.group(3))
+                        cur["heats"][e] = int(m.group(4))
+                        cur["rounds"][e] = round_of(m.group(1))
             return {"sessions": [s for s in out if s["events"]]}
-        return self._cached("sessreport", path, run) or {"sessions": []}
+        return self._cached("sessreport2", path, run) or {"sessions": []}
 
     def results_pdf_session(self, path):
         """The session of Meet Manager's printed Results ("Results - Session 1 - Friday"), or 0 if it isn't one."""
@@ -1157,22 +1176,84 @@ class Gala:
         return best
 
     def session_plan(self):
-        """{session: [events in swim order]} from the session report, or {} when there is none."""
-        m, f = self.session_file()
-        if not f:
-            return {}
-        rep = self.session_report(os.path.join(self.sdir(m, "meet"), f["name"]))
-        return {s["n"]: s["events"] for s in rep["sessions"]}
+        """{session: [events in swim order]} from the session reports, or {} when there is none."""
+        return {s["n"]: s["events"] for s in self._plan_details()}
+
+    def _memo(self, key, fn, ttl=3.0):
+        """fn(), kept for a few seconds (the checklist asks for the plan and rounds many times per page)."""
+        now = time.time()
+        hit = getattr(self, "_memos", {}).get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        val = fn()
+        self.__dict__.setdefault("_memos", {})[key] = (now, val)
+        return val
 
     def _plan_details(self):
-        m, f = self.session_file()
-        return self.session_report(os.path.join(self.sdir(m, "meet"), f["name"]))["sessions"] if f else []
+        return self._memo("plan", self._plan_details_now)
+
+    def _plan_details_now(self):
+        """Every session in the gala's session reports. A gala with prelims and finals has more than one report (the
+        prelims sessions', then each finals session's once it is seeded): each session is taken from the newest
+        report that has it."""
+        found = []
+        for m in self.sessions():
+            for f in self.meet_files(m)["sessions"]:
+                found.append((f["mtime"], os.path.join(self.sdir(m, "meet"), f["name"])))
+        best = {}
+        for _, path in sorted(found):
+            for s in self.session_report(path)["sessions"]:
+                best[s["n"]] = s
+        return [best[n] for n in sorted(best)]
+
+    def pf_events(self):
+        return self._memo("pf", self._pf_events_now)
+
+    def _pf_events_now(self):
+        """Events swum as prelims and a final: a Prelims row in a session report, or prelims seeding (E2P) in the
+        entries export."""
+        out = {e for s in self._plan_details() for e, r in s.get("rounds", {}).items() if r == "P"}
+        for m in self.sessions():
+            f = self.meet_files(m)["entries"]
+            if f:
+                out |= {e for e, v in self.hy3(os.path.join(self.sdir(m, "meet"), f[-1]["name"])).items()
+                        if v.get("byRound", {}).get("P")}
+        return out
+
+    def round_in(self, n, e, pf=None):
+        """The round of event e in session n: "P" its prelims, "F" the final of a prelims/finals event, "" a timed
+        final. From the session report, else the session's Gen7 races ("... Prelims")."""
+        pf = self.pf_events() if pf is None else pf
+        if e not in pf:
+            return ""
+        r = next((s.get("rounds", {}).get(e) for s in self._plan_details() if s["n"] == n and e in s["events"]), None)
+        if r is None:
+            rs = {round_of(x["desc"]) for x in self.gen7_races(n) if x["event"] == e and x["desc"]}
+            r = "P" if "P" in rs else "F" if "F" in rs else ""
+        return "P" if r in ("P", "S") else "F" if r == "F" else ""
+
+    def session_round(self, n):
+        """The round of the session's prelims/finals events, for the scripts' --round ("P", "F" or None)."""
+        pf = self.pf_events()
+        rs = {self.round_in(n, e, pf) for e in set(self.session_plan().get(n, [])) | {r["event"] for r in self.gen7_races(n)}} - {""}
+        return rs.pop() if len(rs) == 1 else None
 
     def plan_session(self, races):
         """The session the session report gives every event of these Gen7 races, or None. It wins over Gen7's own
-        "Session:" line, which restarts at 1 when Gen7 is set up as a new meet for a later day."""
-        plan = self.session_plan()
-        found = {n for r in races for n, evs in plan.items() if r["event"] in evs}
+        "Session:" line, which restarts at 1 when Gen7 is set up as a new meet for a later day. A prelims/finals event
+        is in two sessions: the race's round ("... Prelims" / "... Finals") picks the one."""
+        details = self._plan_details()
+        pf = self.pf_events()
+        found = set()
+        for r in races:
+            rr = round_of(r.get("desc", ""))
+            cand = [x for x in details if r["event"] in x["events"]]
+            if r["event"] in pf and rr:   # only a session with the race's round (none yet: Gen7's own session)
+                cand = [x for x in cand if ({"S": "P"}.get(x.get("rounds", {}).get(r["event"], ""),
+                                                           x.get("rounds", {}).get(r["event"], "")) or "F") == rr]
+            if not cand:
+                return None
+            found |= {x["n"] for x in cand}
         return found.pop() if len(found) == 1 else None
 
     def refile_gen7(self):
@@ -1264,17 +1345,25 @@ class Gala:
                 return {}
             ev, cur = {}, None
             for ln in data.decode("latin-1").replace("\r\n", "\n").split("\n"):
-                if ln.startswith("E1") and len(ln) >= 42 and ln[38:42].strip().isdigit():
-                    cur = int(ln[38:42])
-                    e = ev.setdefault(cur, {"heats": 0, "lanes": set(), "entries": 0})
-                    e["entries"] += 1
-                elif ln.startswith("E2") and cur is not None and len(ln) >= 26:
+                # Relay teams (F1/F2) count like entries; a swim-off ("306S") is timed as extra prelims heats, so
+                # it isn't an event of its own here.
+                if ln.startswith(("E1", "F1")) and len(ln) >= 42:
+                    cur = int(ln[38:42]) if ln[38:42].strip().isdigit() else None
+                    if cur is not None:
+                        e = ev.setdefault(cur, {"heats": 0, "lanes": set(), "entries": 0, "byRound": {}})
+                        e["entries"] += 1
+                elif ln.startswith(("E2", "F2")) and cur is not None and len(ln) >= 26:
                     h, l = ln[20:23].strip(), ln[23:26].strip()
+                    r = ev[cur]["byRound"].setdefault(ln[2:3], {"heats": 0, "lanes": set()})
                     if h.isdigit() and int(h) > 0:
                         ev[cur]["heats"] = max(ev[cur]["heats"], int(h))
+                        r["heats"] = max(r["heats"], int(h))
                     if l.isdigit() and int(l) > 0:
                         ev[cur]["lanes"].add(int(l))
-            return {k: {"heats": v["heats"], "lanes": sorted(v["lanes"]), "entries": v["entries"]} for k, v in ev.items()}
+                        r["lanes"].add(int(l))
+            return {k: {"heats": v["heats"], "lanes": sorted(v["lanes"]), "entries": v["entries"],
+                        "byRound": {r: {"heats": x["heats"], "lanes": sorted(x["lanes"])} for r, x in v["byRound"].items()
+                                    if x["heats"]}} for k, v in ev.items()}
         return self._cached("hy3", path, run) or {}
 
     def ocr_info(self, path):
@@ -1376,7 +1465,15 @@ class Gala:
                     break
         plan = self.session_plan()
         if base and plan:   # the session report says which events each session has, from one entries export
-            return {e: base[e] for e in plan.get(n, []) if e in base}
+            out = {e: base[e] for e in plan.get(n, []) if e in base}
+            pf = self.pf_events()
+            heats = next((s["heats"] for s in self._plan_details() if s["n"] == n), {})
+            for e in list(out):
+                if e in pf:   # a prelims/finals event: this session's round only (a final's seeding isn't in the
+                    r = self.round_in(n, e, pf)   # entries export: its heats come from the session report)
+                    x = out[e].get("byRound", {}).get(r) or {"heats": 0, "lanes": []}
+                    out[e] = dict(out[e], heats=x["heats"] or heats.get(e, 0), lanes=x["lanes"] or out[e]["lanes"])
+            return out
         if base and self.by_hundreds(base):
             mine = {e: v for e, v in base.items() if e // 100 == n}
             return mine if mine or not own else own
@@ -1939,10 +2036,13 @@ class Gala:
         asked = self.state["asked"]
         events = []
         order = {e: i for i, e in enumerate(self.session_plan().get(n, []))}   # the session report's swim order
+        plan_heats = next((x["heats"] for x in self._plan_details() if x["n"] == n), {})
+        pf = self.pf_events()
         for e in sorted(set(expected) | set(gen7_by_event) | set(packs) | set(lanes_done),
                         key=lambda e: (order.get(e, len(order)), e)):
             x = expected.get(e, {})
-            heats = x.get("heats") or print_heats.get(e) or max(gen7_by_event.get(e, {0: 0}))
+            heats = x.get("heats") or print_heats.get(e) or plan_heats.get(e) or max(gen7_by_event.get(e, {0: 0}))
+            rnd = self.round_in(n, e, pf)
             have = sorted(gen7_by_event.get(e, {}))
             pk = packs.get(e, [])
             report = next((f for f in reports if f["name"].lower().endswith(".html")
@@ -2019,6 +2119,7 @@ class Gala:
             if confirm and not confirm["complete"] and status in ("audited", "changed", "transcribed"):
                 status = "confirm"
             events.append({"event": e, "desc": desc.get(e, ""), "heats": heats, "gen7": have,
+                           "round": rnd, "roundLabel": ROUND_WORD.get(rnd, ""),
                            "gen7Missing": [h for h in range(1, heats + 1) if h not in have and h not in not_swum],
                            "notSwum": [] if hand_t else not_swum, "notSwumBy": ns.get("by") if not_swum and not hand_t else None,
                            "handTimes": bool(hand_t),
@@ -2057,7 +2158,8 @@ class Gala:
                 "sessionReport": sess_report, "dqCodes": "dq-codes.json" in ocr,
                 "folders": {k: _ls(self.sdir(n, k)) if k != "ocr" else
                             sorted(_ls(self.sdir(n, k)), key=lambda f: -f["mtime"])[:12] for k in SESSION_KEYS},
-                "ocrCount": len(ocr), "handFixCount": len(hand)}
+                "ocrCount": len(ocr), "handFixCount": len(hand),
+                "round": self.session_round(n), "ageGroups": self.age_groups(), "prelimsFinals": bool(pf)}
 
     def reading_view(self):
         r = self.reading
@@ -2139,7 +2241,8 @@ class Gala:
                 return None
             packs = ", ".join("`%s`" % self.P(n, "scans", p) for p in ev["packs"]) or "(no lane sheet pack yet)"
             redo = bool(ev["report"]) or bool(ev["asked"] and ev["asked"].get("sig") != ev["packSig"])
-            title = "Session %d · Event %d%s: %s" % (n, e, (" " + ev["desc"]) if ev["desc"] else "",
+            title = "Session %d · Event %d%s%s: %s" % (n, e, (" " + ev["roundLabel"]) if ev.get("roundLabel") else "",
+                                                       (" " + ev["desc"]) if ev["desc"] else "",
                                                      "rescanned, read it again" if redo else "transcribe the lane sheets")
             if ev["printed"]:
                 orig = ("Take the printed fields (names, ages, teams, seed times) from Meet Manager's printed lane sheets "
@@ -2149,6 +2252,14 @@ class Gala:
                 orig = ("There are no printed lane sheets for this event yet, so read the printed fields from the scan "
                         "(and say so in your answer).")
             missing = ""
+            if ev.get("round"):   # a prelims/finals gala (gala-ocr 1.7.0+)
+                missing += ("\n\nThis session swims event %d's **%s**: give every file `\"round\": \"%s\"` (from the "
+                            "printed title). A swim-off pack (event %dS, \"Swim-off\") is part of the prelims: its files "
+                            "are named `-event%dS-lane…` with `\"round\": \"S\"` and its heats from 1."
+                            % (e, "prelims" if ev["round"] == "P" else "final", ev["round"], e, e))
+                if ev["round"] == "F":
+                    missing += (" The final is swum as one heat per age group (and one for multiclass swimmers); "
+                                "the seed times printed are the prelim times.")
             if ev.get("notSwum"):
                 missing += ("\n\nHeat%s %s %s **not swum** (confirmed on the checklist by %s): there is no Gen7 race "
                             "for %s. Don't treat %s as missing; if the lane sheets have swims in %s, say so."
@@ -2337,11 +2448,42 @@ class Gala:
                       for m in [re.fullmatch(r"S%d:e(\d+):handtimes" % n, k)] if m)
         if hand:   # events timed by hand only (gala-ocr 1.6.10+)
             out += ["--hand-times", ",".join(map(str, hand))]
+        rnd = self.session_round(n)
+        if rnd:   # a session of a prelims/finals gala (gala-ocr 1.7.0+): its round, the finals' age groups, and for a
+            out += ["--round", rnd]   # final the merge results of the event's prelims
+            ag = self.age_groups()
+            if ag:
+                out += ["--age-groups", ag]
+            if rnd == "F":
+                for e in sorted(self.pf_events()):
+                    p = self.prelims_merge(e, n)
+                    if p:
+                        out += ["--prelims", p]
         if "S%d:watchrule" % n in self.state["ticks"]:
             # A session whose results were published with the rule before gala-ocr 1.6.13: the SW median overrides
             # TP when TP and PB agree with each other but not with the watches. Set by ticking S<n>:watchrule.
             out += ["--watches-over-pad"]
         return out
+
+    def age_groups(self):
+        """The finals' age groups set for the gala (e.g. "14-15,16O"), from the checklist (a tick S<n>:agegroups=...)."""
+        for k in self.state["ticks"]:
+            m = re.fullmatch(r"S\d{1,2}:agegroups=([\d \-+OU]{1,60})", k)
+            if m:
+                return ",".join(m.group(1).split())
+        return ""
+
+    def prelims_merge(self, e, final_session):
+        """The newest merge results written for event e's prelims (in the session where it is "P"), or None."""
+        pf = self.pf_events()
+        for m in self.sessions():
+            if m == final_session or self.round_in(m, e, pf) != "P":
+                continue
+            rx = re.compile(r"(?i)\bevent\s*0*%d\b.*merge results.*\.hy3$" % e)
+            got = max((f for f in _ls(self.sdir(m, "reports")) if rx.search(f["name"])), key=lambda f: f["mtime"], default=None)
+            if got:
+                return os.path.join(self.sdir(m, "reports"), got["name"])
+        return None
 
     @staticmethod
     def _run_script(cmd, timeout=600):
@@ -2416,6 +2558,11 @@ class Gala:
         if ev["gen7Missing"] or not ev["heats"]:
             missing.append("Gen7 heat%s %s" % ("s" if len(ev["gen7Missing"]) != 1 else "",
                                                 ", ".join(map(str, ev["gen7Missing"])) or "?"))
+        prelims = None
+        if ev.get("round") == "F":   # a final's merge results carry every swimmer's prelims result too
+            prelims = self.prelims_merge(e, n)
+            if not prelims:
+                missing.append("the merge results of its prelims")
         codes = {}
         cf = os.path.join(ocr_dir, "dq-codes.json")
         if slips and os.path.exists(cf):
@@ -2432,7 +2579,8 @@ class Gala:
                                                            if k in {f["name"] for f in slips})]] \
             + [[k, [[f["name"], f["mtime"]] for f in [self.meet_wide(n, k)[1]] if f]] for k in ("entries", "results")] \
             + [["codes", [[f["name"], f["mtime"]] for f in meet["codes"][-1:]]]] \
-            + [["notSwum", ev.get("notSwum") or []]] + [["confirmed", self.confirm_digest(n, e)]]
+            + [["notSwum", ev.get("notSwum") or []]] + [["confirmed", self.confirm_digest(n, e)]] \
+            + [["prelims", [prelims, os.path.getmtime(prelims)] if prelims else None], ["ageGroups", self.age_groups()]]
         return {"complete": not missing, "missing": missing, "read": read, "uncoded": uncoded, "ev": ev,
                 "sig": hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]}
 
@@ -2477,6 +2625,7 @@ class Gala:
             cf = self.confirmations(n, e)
             final = bool(cf and cf["complete"])   # confirmed: the merge results and audit are written
             out_dir = rep if final else tmp
+            ent = None
             if ev["canMerge"] and merge:
                 ent = self._entries_hy3(n, tmp)
                 tpl = "-"   # entries export only: an empty merge results export is no longer used
@@ -2508,7 +2657,8 @@ class Gala:
                    "--quick-fixes", os.path.join(rep, "Event %02d quick fixes.html" % e),
                    "--times", os.path.join(rep, "Event %02d times.json" % e),
                    "--dqs", os.path.join(rep, "Event %02d dqs.json" % e), "--ocr-fixes",
-                   "--checks", os.path.join(rep, "Event %02d checks.json" % e)] + (["--merge", mfile] if mfile else [])
+                   "--checks", os.path.join(rep, "Event %02d checks.json" % e)] + (["--merge", mfile] if mfile else []) \
+                + (["--entries", ent] if ev["canMerge"] and merge and ent else [])   # finalists and relay teams (1.7.0+)
             ok, out = self._run_script(cmd + self._script_opts(n))
             if not ok:
                 return False, "event %d audit: %s" % (e, out.splitlines()[-1] if out else "failed")
@@ -2577,7 +2727,7 @@ class Gala:
             s = self.session(n)
             done = ",".join(str(x["event"]) for x in s["events"] if x["ocrLanes"])
             ok, msg = self._run_script([self.find_script("audit_report.py"), ocr, gen7, os.path.join(rep, "Session %d audit.html" % n),
-                                        "--events", done, "--scans", self.sdir(n, "scans"), "--merge", out,
+                                        "--events", done, "--scans", self.sdir(n, "scans"), "--merge", out, "--entries", ent,
                                         "--quick-fixes", os.path.join(rep, "Session %d quick fixes.html" % n)] + self._script_opts(n))
             m = re.search(r"(\d+) swims? in Quick Fix", msg)
             return ok, ("Session %d merge results written by the portal: %s%s" % (
@@ -3541,7 +3691,12 @@ class Gala:
         """{(event, heat, lane): Meet Manager swimmer id} from a merge results .hy3; swimmers not in the entries
         export (added in Meet Manager later) are added to swimmers from its D1 lines."""
         seats, cur, team = {}, None, None
-        for ln in self._backup_hy3_lines(path):
+        lines = self._backup_hy3_lines(path)
+        # A prelims/finals event's file has an E2F and an E2P line per entry: the final's file has heats on its
+        # E2F lines, the prelims' file only on its E2P lines; the seats are that round's.
+        rnd = "F" if any(ln.startswith("E2F") and ln[20:23].strip().isdigit() and int(ln[20:23]) > 0 for ln in lines) else "P"
+        seats["_round"] = rnd if any(ln.startswith("E2P") for ln in lines) else ""
+        for ln in lines:
             if ln.startswith("C1"):
                 team = {"team": ln[2:7].strip(), "teamName": ln[7:37].strip()}
             elif ln.startswith("D1") and len(ln) > 99:
@@ -3556,7 +3711,7 @@ class Gala:
                                         age=int(ln[97:99]) if ln[97:99].strip().isdigit() else None)
             elif ln.startswith("E1") and len(ln) >= 42 and ln[38:42].strip().isdigit():
                 cur = (int(ln[38:42]), ln[3:8].strip())
-            elif ln.startswith("E2") and cur and len(ln) >= 26:
+            elif ln.startswith("E2") and cur and len(ln) >= 26 and ln[2:3] == rnd:
                 h, l = ln[20:23].strip(), ln[23:26].strip()
                 if h.isdigit() and l.isdigit() and int(h) > 0:
                     seats[(cur[0], int(h), int(l))] = cur[1]
@@ -3741,15 +3896,19 @@ class Gala:
                     add_file(src, "board/documents/" + os.path.relpath(src, docs).replace(os.sep, "/"), "board-document")
         # 3. what it all is
         meet = self._backup_meet(root)
-        swimmers, seats = self._backup_swimmers(root)
+        swimmers, _ = self._backup_swimmers(root)
+        seats = {}   # {(session, event, heat, lane): swimmer}
         # the heats and lanes swum: from each event's newest merge results (the entries export has no seeding)
         newest = {}
         for r in files:
             if r["kind"] == "event-merge-results" and r.get("event") is not None:
                 k = (r.get("session"), r["event"])
                 newest[k] = max(newest.get(k, ""), r["path"])
+        rounds = {}   # (session, event): "P" / "F" for a prelims/finals event's round, "" a timed final
         for (n, e), arc in newest.items():
-            seats.update(self._backup_seats(os.path.join(root, arc[len("data/"):]), swimmers))
+            got = self._backup_seats(os.path.join(root, arc[len("data/"):]), swimmers)
+            rounds[(n, e)] = got.pop("_round", "")
+            seats.update({(n,) + k: v for k, v in got.items()})
         by_name = {}
         for s in swimmers.values():
             by_name.setdefault(s["lastName"].lower(), []).append(s)
@@ -3801,20 +3960,20 @@ class Gala:
                         continue
                     h, l, name = r.get("heat"), r.get("lane"), r.get("name") or ""
                     last = name.split(",")[0].strip().lower()
-                    sw = swimmers.get(seats.get((e, h, l)) or "")
+                    sw = swimmers.get(seats.get((n, e, h, l)) or "")
                     match = "heat-lane" if sw and (not last or sw["lastName"].lower() == last) else None
                     if match and not name:   # older times.json files have no names
                         name = "%s, %s" % (sw["lastName"], sw.get("preferredName") or sw["firstName"])
                     if not match and last:
                         cands = [s for s in by_name.get(last, [])
-                                 if any(k[0] == e and v == str(s["mmId"]) for k, v in seats.items())] or by_name.get(last, [])
+                                 if any(k[1] == e and v == str(s["mmId"]) for k, v in seats.items())] or by_name.get(last, [])
                         sw, match = (cands[0], "name") if len(cands) == 1 else (None, None)
                     elif not match:
                         sw = None
                     dq = dqs.get((h, l)) or {}
                     status = "NS" if r.get("ns") else "DQ" if r.get("dq") else "ok" if _hund(r.get("final")) else "none"
                     swims.append({
-                        "session": n, "eventNo": e, "heat": h, "lane": l, "name": name,
+                        "session": n, "eventNo": e, "round": rounds.get((n, e), ""), "heat": h, "lane": l, "name": name,
                         "mmId": sw["mmId"] if sw else None, "team": sw.get("team") if sw else None, "match": match,
                         "status": status, "final": _hund(r.get("final")), "official": _hund(r.get("official")),
                         "tp": _hund(r.get("tp")), "pb": _hund(r.get("pb")), "swMedian": _hund(r.get("median")),
@@ -6189,6 +6348,7 @@ a{color:var(--accent)}
 .cl-ev td{padding:6px;border-top:1px solid var(--line);vertical-align:top}
 .cl-ev td.c{text-align:center}
 .cl-ev .evname{font-weight:600}
+.rbadge{display:inline-block;font-size:11px;font-weight:600;padding:0 6px;border-radius:8px;border:1px solid var(--border,#ccc);color:var(--muted)}
 .cl-ev .sm{font-size:.85em;color:var(--muted)}
 .cl-ev button{padding:2px 8px;font-size:.85em}
 .tblwrap{overflow-x:auto}
@@ -6653,7 +6813,7 @@ function renderChecklist(){setTimeout(swAll,0);
         return `<details class="qf-page" data-qpd="${esc(dk)}" data-ticked="${t?1:0}"${open?' open':''}><summary class="sm"><a href="${esc(galaHref(rel))}#page=${esc(sc.page)}" target="_blank" rel="noopener">${esc(sc.label)}, page ${esc(sc.page)}</a> <span class="meta">(scroll the page here, or open it)</span></summary><div class="qf-view" data-qfv="${esc(s.n+'|'+sc.scan+'|'+sc.page)}"><img loading="lazy" alt="${esc(sc.label)}, page ${esc(sc.page)}" src="${esc(u.toString())}"></div></details>`}).join(''):''}</div></li>`}).join('')}</ul></details></td></tr>`:'';
    return `<tr class="${t?'done':''}" data-cldrop="S${s.n}/scans">
     <td>${tickBox(key,'Event '+e.event)}</td>
-    <td><span class="evname">Event ${e.event}</span>${e.desc?`<div class="sm">${esc(e.desc)}</div>`:''}<label class="sm" title="No Gen7 race (e.g. a hand-timed time trial): audited and merged from the lane sheet watches">${tickBox(key+':handtimes','Event '+e.event+' hand times only')} hand times only</label>${!e.expected&&s.entriesFile?'<div class="sm gwarn">not in the entries</div>':''}${t?`<div class="sm">ticked by ${esc(t.by)}</div>`:''}</td>
+    <td><span class="evname">Event ${e.event}</span>${e.roundLabel?` <span class="rbadge" title="${e.round==='P'?'The prelims of a prelims/finals event':'The final of a prelims/finals event (one heat per age group, and one for multiclass)'}">${esc(e.roundLabel)}</span>`:''}${e.desc?`<div class="sm">${esc(e.desc)}</div>`:''}<label class="sm" title="No Gen7 race (e.g. a hand-timed time trial): audited and merged from the lane sheet watches">${tickBox(key+':handtimes','Event '+e.event+' hand times only')} hand times only</label>${!e.expected&&s.entriesFile?'<div class="sm gwarn">not in the entries</div>':''}${t?`<div class="sm">ticked by ${esc(t.by)}</div>`:''}</td>
     <td class="c">${e.printed.length?'<span class="ok" title="'+esc(e.printed.map(x=>x.split('/').pop()).join(', '))+'">✓</span>':'<span class="no" title="No printed lane sheets for this event">–</span>'}</td>
     <td>${e.packs.length?e.packs.map(p=>link(s,'scans',p)).join('<br>'):'<span class="no">–</span>'}</td>
     <td class="c">${g7}${e.gen7Missing.length&&e.gen7.length?`<div class="sm">missing ${esc(e.gen7Missing.join(', '))}</div>`:''}${(e.notSwum||[]).length?`<div class="sm" title="${esc('Confirmed by '+(e.notSwumBy||'someone'))}">not swum ${esc(e.notSwum.join(', '))}</div>`:''}${Object.entries(e.multiRaces||{}).map(([h,rs])=>{const p=(e.racePicks||{})[h];return `<div class="sm warn" title="${esc(p?'Race '+p+' was chosen for heat '+h+' in the portal':'Two or more Gen7 races have times for this heat: the lane sheets will be used to work out which race is the heat (and you will be asked if they can\'t tell)')}">⚠ heat ${esc(h)}: races ${esc(rs.join(', '))} have times${p?' · race '+esc(p)+' chosen':''}</div>`}).join('')}</td>
@@ -6674,6 +6834,7 @@ function renderChecklist(){setTimeout(swAll,0);
      +(s.events.some(e=>e.expected&&!e.seeded)?' <span class="meta">(not seeded: a pre-gala export; the merge results seed each swim from the lane sheets)</span>':'')),'S'+s.n+'/meet')}
   ${clRow(s,'S'+s.n+':sessreport','Session report (Meet Manager)','<b>Once for the whole gala</b>, and it can be updated: Meet Manager\'s Session Report (PDF). It says which events are in each session, in swim order; one entries export then serves every session. A newer one replaces the old.',
     s.sessionsFile?[`<a href="${esc(galaHref(s.sessionsFile))}" target="_blank" rel="noopener">${esc(s.sessionsName)}</a>`+(s.sessionName?` <span class="meta">(${esc(s.sessionName)}${s.sessionsSession!==s.n?'; in session '+s.sessionsSession:''})</span>`:'')]:[],'S'+s.n+'/meet')}
+  ${s.prelimsFinals?`<div class="cl-row"><div class="cl-t">Finals age groups</div><div class="sm meta">A gala with prelims and finals: the finals are swum and placed by age group (one heat each, and one for multiclass swimmers), and the prelims are placed in the same groups. Set them for the gala as on the finals programme, e.g. <code>14-15 16+</code> (an age outside them counts in the last group).</div><div><input type="text" size="18" data-agval="${esc(s.n)}" value="${esc((s.ageGroups||'').split(',').join(' '))}" placeholder="14-15 16+" aria-label="Finals age groups"> <button type="button" data-agsave="${esc(s.n)}" data-agold="${esc((s.ageGroups||'').split(',').join(' '))}">Save</button>${s.ageGroups?'':' <span class="sm gwarn">not set: places use the CGA age groups</span>'}</div></div>`:''}
   ${clRow(s,'S'+s.n+':lanesprint','Printed lane sheets (Meet Manager)','The lane sheet PDF Meet Manager printed for the session (not the scan). Claude copies the names, ages, teams and seed times from it, which is much more accurate than reading them off the scans. Bring it in before the first event.',
     s.lanePrints.map(p=>`<a href="${esc(galaHref(p.path))}" target="_blank" rel="noopener">${esc(p.name)}</a>`+` <span class="meta">(${p.sheets} sheet${p.sheets===1?'':'s'}, event${p.events.length===1?'':'s'} ${esc(evRange(p.events))})</span>`),'S'+s.n+'/meet')}
   <div class="cl-sec">Each event, as it is swum</div>
@@ -6710,6 +6871,11 @@ function galaClicks(e){
     if(j.job){ab.disabled=false;galaNotice(j.job==='already running'?'Already working on it.':'Working on it: the result shows here and in the activity log in a minute.');galaSig='';setTimeout(loadGala,1500);return}
     ab.textContent='Asked (#'+j.question+')';galaSig='';setTimeout(loadGala,1500)})
    .catch(err=>{ab.disabled=false;galaNotice(err.message,'error')});return}
+ const ag=e.target.closest('[data-agsave]');if(ag){const n=ag.dataset.agsave,v=(document.querySelector(`[data-agval="${n}"]`).value||'').trim().replace(/\s*,\s*|\s+/g,' ').replace(/\s*(and over|&\s*over|\+)/gi,'O');
+  if(v&&!/^[\d+OU -]{1,60}$/.test(v)){galaNotice('Age groups look like 14-15 16+','error');return}
+  const old=ag.dataset.agold;(old?galaPost('/api/gala/tick',{key:'S'+n+':agegroups='+old,checked:false}):Promise.resolve())
+   .then(()=>v?galaPost('/api/gala/tick',{key:'S'+n+':agegroups='+v,checked:true}):null)
+   .then(()=>{galaNotice('Finals age groups saved'+(v?': '+v:' (cleared)'),'ok');galaSig='';loadGala()}).catch(err=>galaNotice(err.message,'error'));return}
  const mv=e.target.closest('[data-move]');if(mv){const li=mv.closest('li');
   galaPost('/api/gala/move',{path:mv.dataset.move,session:+li.querySelector('[data-mvs]').value,folder:li.querySelector('[data-mvf]').value})
    .then(()=>{galaSig='';loadGala()}).catch(err=>galaNotice(err.message,'error'))}}

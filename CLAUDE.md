@@ -63,6 +63,16 @@ DQ codes come from the full FINA list in the plugin, `plugins/gala-ocr/skills/ga
 (the gala-audit skill's `data/` folder), unless the session's `meet/` folder has the meet's own list (a `.txt`);
 the questions say which. The session merge results and the final audit are written by the portal too.
 
+**Prelims/finals galas** (gala-ocr 1.7.0, question #70, plan doc 25): an event can be swum as **prelims** in one
+session and its **final** in a later one (the session reports' Round column says which; a final is swum as one heat
+per age group, plus one for multiclass swimmers). A session holds one round of an event, so its folders keep them
+apart: the event questions say the round, and each transcription gets `"round"` ("P", "F", or "S" for a swim-off).
+A **swim-off** (Meet Manager's event `306S`, timed by Gen7 as an extra prelims heat, not on the ETD programme) comes
+as its own lane sheet pack in the prelims session: name its files `-event306S-lane…`. Relay lane sheets print the four
+swimmers under the team: record them in the row's `"relay"`. Written start times on the ETD (`14:54`) are not race
+numbers. The portal passes `--round`, `--prelims` and the gala's finals age groups (set on the checklist) to the
+scripts itself.
+
 Swimmers' names: when the entries file has a **preferred name** (D1 columns 49-68, a nickname in place of the legal first name),
 use it, not the first name, in answers and questions (the plugin does the same from 1.6.9).
 

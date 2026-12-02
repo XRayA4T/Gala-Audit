@@ -59,6 +59,7 @@
 .cl-ev td{padding:6px;border-top:1px solid var(--line);vertical-align:top}
 .cl-ev td.c{text-align:center}
 .cl-ev .evname{font-weight:600}
+.rbadge{display:inline-block;font-size:11px;font-weight:600;padding:0 6px;border-radius:8px;border:1px solid var(--border,#ccc);color:var(--muted)}
 .cl-ev .sm{font-size:.85em;color:var(--muted)}
 .cl-ev button{padding:2px 8px;font-size:.85em}
 .tblwrap{overflow-x:auto}
