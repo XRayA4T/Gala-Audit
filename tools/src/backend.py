@@ -1598,7 +1598,7 @@ class Gala:
                             "are named `-event%dS-lane…` with `\"round\": \"S\"` and its heats from 1."
                             % (e, "prelims" if ev["round"] == "P" else "final", ev["round"], e, e))
                 if ev["round"] == "F":
-                    missing += (" The final is swum as one heat per age group (and one for multiclass swimmers); "
+                    missing += (" The final is swum as one heat per age group (and a multiclass heat for impaired swimmers); "
                                 "the seed times printed are the prelim times.")
             if ev.get("notSwum"):
                 missing += ("\n\nHeat%s %s %s **not swum** (confirmed on the checklist by %s): there is no Gen7 race "

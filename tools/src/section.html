@@ -6,6 +6,24 @@
   or <label class="lnk">choose files<input type="file" multiple hidden id="g-inboxfile"></label>.
   <div class="meta">They go into the inbox and are sorted into their session within a few seconds. The scanner and the Gen7 computer can save straight into the inbox folder too.</div>
   <div class="meta" data-gmsg></div></div>
+ <details class="gnames"><summary><b>How to name the files</b> <span class="meta">(so each one is sorted into the right session and event)</span></summary>
+  <p class="meta">Put the <b>session</b> in a file's name as <code>S1</code> or <code>Session 1</code>, and the <b>event</b> as <code>Event 3</code> (or <code>Evt 3</code>, <code>E3</code>). Files the portal can read (Meet Manager exports and prints, Gen7 race PDFs) are placed by what's in them; scans can only be placed by their name. A file with the same name as one already in replaces it (the old copy is kept in <code>.replaced</code>).</p>
+  <table class="gntab"><thead><tr><th>File</th><th>Name it like</th><th>Notes</th></tr></thead><tbody>
+  <tr><td>Lane sheet pack (scan), one per event</td><td><code>S1 Event 3 Lane Sheets.pdf</code></td><td>Session and event in the name. A rescan with the same name replaces it and is read again. A prelims/finals gala: the session says the round (prelims or final), so no round is needed in the name.</td></tr>
+  <tr><td>Swim-off lane sheets (scan)</td><td><code>S4 Event 306S Swim-off Lane Sheets.pdf</code></td><td>In the session of the event's prelims, with <code>S</code> after the event number.</td></tr>
+  <tr><td>DQ slips (scan), in batches</td><td><code>S1 DQs 1.pdf</code>, <code>S1 DQs 2.pdf</code></td><td><code>DQ</code> in the name. Give each batch its own number: a batch with the same name replaces the earlier one.</td></tr>
+  <tr><td>ETD programme (scan)</td><td><code>S1 ETD.pdf</code></td><td><code>ETD</code> or <code>Programme</code> in the name.</td></tr>
+  <tr><td>Gen7 race PDFs</td><td>As Gen7 saves them</td><td>Read by what's in them (event, heat, race, Prelims/Finals); a reprint replaces the earlier copy.</td></tr>
+  <tr><td>Meet entries export (Meet Manager)</td><td><code>Meet Entries-&lt;meet&gt;-&lt;date&gt;-001.zip</code></td><td>As Meet Manager names it (<code>Entries</code> in the name). One for the gala serves every session.</td></tr>
+  <tr><td>Finals entries export (prelims/finals gala)</td><td><code>S3 Meet Entries-&lt;meet&gt; finals.zip</code></td><td>Made once the finalists and relays are confirmed and the final seeded; upload it with the printed finals lane sheets. It goes to the finals session.</td></tr>
+  <tr><td>Session report (Meet Manager PDF)</td><td>Any name, e.g. <code>Session Report.pdf</code></td><td>Recognised by what's in it. A prelims/finals gala: also each finals session's report once it is seeded.</td></tr>
+  <tr><td>Printed lane sheets (Meet Manager PDF, not a scan)</td><td><code>S1 Lane Sheets print.pdf</code></td><td>Recognised by what's in it; bring it in before the session's first event.</td></tr>
+  <tr><td>Meet Manager's final merge results export (for the final audit)</td><td><code>S1 Merge Meet Results final.hy3</code></td><td><code>Results</code> and <code>final</code> in the name. Don't put <code>final</code> in any other export's name unless it also says <code>Entries</code>.</td></tr>
+  <tr><td>Printed results (Meet Manager PDF)</td><td>Any name</td><td>Recognised by its "Results - Session 1" heading.</td></tr>
+  <tr><td>The meet's own DQ code list</td><td><code>S1 DQ codes.txt</code></td><td>A <code>.txt</code> file; without one the FINA list is used.</td></tr>
+  </tbody></table>
+  <p class="meta">A file that can't be placed is listed under <b>Not sorted</b> on this page, with a Move button.</p>
+ </details>
  <div id="g-busy" class="rd-busy" hidden></div>
  <div id="g-reading"></div>
 </div>

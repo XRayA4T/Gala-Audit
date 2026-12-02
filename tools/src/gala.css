@@ -7,6 +7,9 @@
 .lnk{color:var(--accent);cursor:pointer;text-decoration:underline}
 .gdrop{margin-top:10px;padding:12px;font-size:.95em}
 .ginbox{padding:18px}
+.gnames{margin-top:10px}.gnames summary{cursor:pointer}
+.gntab{border-collapse:collapse;width:100%;font-size:.9em;margin:6px 0}.gntab th,.gntab td{text-align:left;vertical-align:top;padding:4px 8px;border-top:1px solid var(--border,#ddd)}
+@media (max-width:700px){.gntab td:nth-child(3),.gntab th:nth-child(3){display:none}}
 .gdrop.over,.gfolder.over,.cl-row.over{outline:3px dashed var(--accent);outline-offset:-3px}
 .spills{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 10px;align-items:center}
 .spills button{border-radius:999px;padding:4px 14px;font-weight:600}

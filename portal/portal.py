@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.6"
+VERSION = "0.16.7"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -2268,7 +2268,7 @@ class Gala:
                             "are named `-event%dS-lane…` with `\"round\": \"S\"` and its heats from 1."
                             % (e, "prelims" if ev["round"] == "P" else "final", ev["round"], e, e))
                 if ev["round"] == "F":
-                    missing += (" The final is swum as one heat per age group (and one for multiclass swimmers); "
+                    missing += (" The final is swum as one heat per age group (and a multiclass heat for impaired swimmers); "
                                 "the seed times printed are the prelim times.")
             if ev.get("notSwum"):
                 missing += ("\n\nHeat%s %s %s **not swum** (confirmed on the checklist by %s): there is no Gen7 race "
@@ -6306,6 +6306,9 @@ a{color:var(--accent)}
 .lnk{color:var(--accent);cursor:pointer;text-decoration:underline}
 .gdrop{margin-top:10px;padding:12px;font-size:.95em}
 .ginbox{padding:18px}
+.gnames{margin-top:10px}.gnames summary{cursor:pointer}
+.gntab{border-collapse:collapse;width:100%;font-size:.9em;margin:6px 0}.gntab th,.gntab td{text-align:left;vertical-align:top;padding:4px 8px;border-top:1px solid var(--border,#ddd)}
+@media (max-width:700px){.gntab td:nth-child(3),.gntab th:nth-child(3){display:none}}
 .gdrop.over,.gfolder.over,.cl-row.over{outline:3px dashed var(--accent);outline-offset:-3px}
 .spills{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 10px;align-items:center}
 .spills button{border-radius:999px;padding:4px 14px;font-weight:600}
@@ -6513,6 +6516,24 @@ table.cfrows td.cfbig{color:#b45309;background:rgba(180,83,9,.12);font-weight:70
   or <label class="lnk">choose files<input type="file" multiple hidden id="g-inboxfile"></label>.
   <div class="meta">They go into the inbox and are sorted into their session within a few seconds. The scanner and the Gen7 computer can save straight into the inbox folder too.</div>
   <div class="meta" data-gmsg></div></div>
+ <details class="gnames"><summary><b>How to name the files</b> <span class="meta">(so each one is sorted into the right session and event)</span></summary>
+  <p class="meta">Put the <b>session</b> in a file's name as <code>S1</code> or <code>Session 1</code>, and the <b>event</b> as <code>Event 3</code> (or <code>Evt 3</code>, <code>E3</code>). Files the portal can read (Meet Manager exports and prints, Gen7 race PDFs) are placed by what's in them; scans can only be placed by their name. A file with the same name as one already in replaces it (the old copy is kept in <code>.replaced</code>).</p>
+  <table class="gntab"><thead><tr><th>File</th><th>Name it like</th><th>Notes</th></tr></thead><tbody>
+  <tr><td>Lane sheet pack (scan), one per event</td><td><code>S1 Event 3 Lane Sheets.pdf</code></td><td>Session and event in the name. A rescan with the same name replaces it and is read again. A prelims/finals gala: the session says the round (prelims or final), so no round is needed in the name.</td></tr>
+  <tr><td>Swim-off lane sheets (scan)</td><td><code>S4 Event 306S Swim-off Lane Sheets.pdf</code></td><td>In the session of the event's prelims, with <code>S</code> after the event number.</td></tr>
+  <tr><td>DQ slips (scan), in batches</td><td><code>S1 DQs 1.pdf</code>, <code>S1 DQs 2.pdf</code></td><td><code>DQ</code> in the name. Give each batch its own number: a batch with the same name replaces the earlier one.</td></tr>
+  <tr><td>ETD programme (scan)</td><td><code>S1 ETD.pdf</code></td><td><code>ETD</code> or <code>Programme</code> in the name.</td></tr>
+  <tr><td>Gen7 race PDFs</td><td>As Gen7 saves them</td><td>Read by what's in them (event, heat, race, Prelims/Finals); a reprint replaces the earlier copy.</td></tr>
+  <tr><td>Meet entries export (Meet Manager)</td><td><code>Meet Entries-&lt;meet&gt;-&lt;date&gt;-001.zip</code></td><td>As Meet Manager names it (<code>Entries</code> in the name). One for the gala serves every session.</td></tr>
+  <tr><td>Finals entries export (prelims/finals gala)</td><td><code>S3 Meet Entries-&lt;meet&gt; finals.zip</code></td><td>Made once the finalists and relays are confirmed and the final seeded; upload it with the printed finals lane sheets. It goes to the finals session.</td></tr>
+  <tr><td>Session report (Meet Manager PDF)</td><td>Any name, e.g. <code>Session Report.pdf</code></td><td>Recognised by what's in it. A prelims/finals gala: also each finals session's report once it is seeded.</td></tr>
+  <tr><td>Printed lane sheets (Meet Manager PDF, not a scan)</td><td><code>S1 Lane Sheets print.pdf</code></td><td>Recognised by what's in it; bring it in before the session's first event.</td></tr>
+  <tr><td>Meet Manager's final merge results export (for the final audit)</td><td><code>S1 Merge Meet Results final.hy3</code></td><td><code>Results</code> and <code>final</code> in the name. Don't put <code>final</code> in any other export's name unless it also says <code>Entries</code>.</td></tr>
+  <tr><td>Printed results (Meet Manager PDF)</td><td>Any name</td><td>Recognised by its "Results - Session 1" heading.</td></tr>
+  <tr><td>The meet's own DQ code list</td><td><code>S1 DQ codes.txt</code></td><td>A <code>.txt</code> file; without one the FINA list is used.</td></tr>
+  </tbody></table>
+  <p class="meta">A file that can't be placed is listed under <b>Not sorted</b> on this page, with a Move button.</p>
+ </details>
  <div id="g-busy" class="rd-busy" hidden></div>
  <div id="g-reading"></div>
 </div>
@@ -6823,7 +6844,7 @@ function renderChecklist(){setTimeout(swAll,0);
         return `<details class="qf-page" data-qpd="${esc(dk)}" data-ticked="${t?1:0}"${open?' open':''}><summary class="sm"><a href="${esc(galaHref(rel))}#page=${esc(sc.page)}" target="_blank" rel="noopener">${esc(sc.label)}, page ${esc(sc.page)}</a> <span class="meta">(scroll the page here, or open it)</span></summary><div class="qf-view" data-qfv="${esc(s.n+'|'+sc.scan+'|'+sc.page)}"><img loading="lazy" alt="${esc(sc.label)}, page ${esc(sc.page)}" src="${esc(u.toString())}"></div></details>`}).join(''):''}</div></li>`}).join('')}</ul></details></td></tr>`:'';
    return `<tr class="${t?'done':''}" data-cldrop="S${s.n}/scans">
     <td>${tickBox(key,'Event '+e.event)}</td>
-    <td><span class="evname">Event ${e.event}</span>${e.roundLabel?` <span class="rbadge" title="${e.round==='P'?'The prelims of a prelims/finals event':'The final of a prelims/finals event (one heat per age group, and one for multiclass)'}">${esc(e.roundLabel)}</span>`:''}${e.desc?`<div class="sm">${esc(e.desc)}</div>`:''}<label class="sm" title="No Gen7 race (e.g. a hand-timed time trial): audited and merged from the lane sheet watches">${tickBox(key+':handtimes','Event '+e.event+' hand times only')} hand times only</label>${!e.expected&&s.entriesFile?'<div class="sm gwarn">not in the entries</div>':''}${t?`<div class="sm">ticked by ${esc(t.by)}</div>`:''}</td>
+    <td><span class="evname">Event ${e.event}</span>${e.roundLabel?` <span class="rbadge" title="${e.round==='P'?'The prelims of a prelims/finals event':'The final of a prelims/finals event (one heat per age group, and a multiclass heat for impaired swimmers)'}">${esc(e.roundLabel)}</span>`:''}${e.desc?`<div class="sm">${esc(e.desc)}</div>`:''}<label class="sm" title="No Gen7 race (e.g. a hand-timed time trial): audited and merged from the lane sheet watches">${tickBox(key+':handtimes','Event '+e.event+' hand times only')} hand times only</label>${!e.expected&&s.entriesFile?'<div class="sm gwarn">not in the entries</div>':''}${t?`<div class="sm">ticked by ${esc(t.by)}</div>`:''}</td>
     <td class="c">${e.printed.length?'<span class="ok" title="'+esc(e.printed.map(x=>x.split('/').pop()).join(', '))+'">✓</span>':'<span class="no" title="No printed lane sheets for this event">–</span>'}</td>
     <td>${e.packs.length?e.packs.map(p=>link(s,'scans',p)).join('<br>'):'<span class="no">–</span>'}</td>
     <td class="c">${g7}${e.gen7Missing.length&&e.gen7.length?`<div class="sm">missing ${esc(e.gen7Missing.join(', '))}</div>`:''}${(e.notSwum||[]).length?`<div class="sm" title="${esc('Confirmed by '+(e.notSwumBy||'someone'))}">not swum ${esc(e.notSwum.join(', '))}</div>`:''}${Object.entries(e.multiRaces||{}).map(([h,rs])=>{const p=(e.racePicks||{})[h];return `<div class="sm warn" title="${esc(p?'Race '+p+' was chosen for heat '+h+' in the portal':'Two or more Gen7 races have times for this heat: the lane sheets will be used to work out which race is the heat (and you will be asked if they can\'t tell)')}">⚠ heat ${esc(h)}: races ${esc(rs.join(', '))} have times${p?' · race '+esc(p)+' chosen':''}</div>`}).join('')}</td>
@@ -6844,7 +6865,7 @@ function renderChecklist(){setTimeout(swAll,0);
      +(s.events.some(e=>e.expected&&!e.seeded)?' <span class="meta">(not seeded: a pre-gala export; the merge results seed each swim from the lane sheets)</span>':'')),'S'+s.n+'/meet')}
   ${clRow(s,'S'+s.n+':sessreport','Session report (Meet Manager)','<b>Once for the whole gala</b>, and it can be updated: Meet Manager\'s Session Report (PDF). It says which events are in each session, in swim order; one entries export then serves every session. A newer one replaces the old.',
     s.sessionsFile?[`<a href="${esc(galaHref(s.sessionsFile))}" target="_blank" rel="noopener">${esc(s.sessionsName)}</a>`+(s.sessionName?` <span class="meta">(${esc(s.sessionName)}${s.sessionsSession!==s.n?'; in session '+s.sessionsSession:''})</span>`:'')]:[],'S'+s.n+'/meet')}
-  ${s.prelimsFinals?`<div class="cl-row"><div class="cl-t">Finals age groups</div><div class="sm meta">A gala with prelims and finals: the finals are swum and placed by age group (one heat each, and one for multiclass swimmers), and the prelims are placed in the same groups. Set them for the gala as on the finals programme, e.g. <code>14-15 16+</code> (an age outside them counts in the last group).</div><div><input type="text" size="18" data-agval="${esc(s.n)}" value="${esc((s.ageGroups||'').split(',').join(' '))}" placeholder="14-15 16+" aria-label="Finals age groups"> <button type="button" data-agsave="${esc(s.n)}" data-agold="${esc((s.ageGroups||'').split(',').join(' '))}">Save</button>${s.ageGroups?'':' <span class="sm gwarn">not set: places use the CGA age groups</span>'}</div></div>`:''}
+  ${s.prelimsFinals?`<div class="cl-row"><div class="cl-t">Finals age groups</div><div class="sm meta">A gala with prelims and finals: the finals are swum and placed by age group (one heat each, and a multiclass heat for impaired swimmers, marked % in Meet Manager), and the prelims are placed in the same groups. Set them for the gala as on the finals programme, e.g. <code>14-15 16+</code> (an age outside them counts in the last group).</div><div><input type="text" size="18" data-agval="${esc(s.n)}" value="${esc((s.ageGroups||'').split(',').join(' '))}" placeholder="14-15 16+" aria-label="Finals age groups"> <button type="button" data-agsave="${esc(s.n)}" data-agold="${esc((s.ageGroups||'').split(',').join(' '))}">Save</button>${s.ageGroups?'':' <span class="sm gwarn">not set: places use the CGA age groups</span>'}</div></div>`:''}
   ${clRow(s,'S'+s.n+':lanesprint','Printed lane sheets (Meet Manager)','The lane sheet PDF Meet Manager printed for the session (not the scan). Claude copies the names, ages, teams and seed times from it, which is much more accurate than reading them off the scans. Bring it in before the first event.',
     s.lanePrints.map(p=>`<a href="${esc(galaHref(p.path))}" target="_blank" rel="noopener">${esc(p.name)}</a>`+` <span class="meta">(${p.sheets} sheet${p.sheets===1?'':'s'}, event${p.events.length===1?'':'s'} ${esc(evRange(p.events))})</span>`),'S'+s.n+'/meet')}
   <div class="cl-sec">Each event, as it is swum</div>
