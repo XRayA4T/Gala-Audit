@@ -66,6 +66,29 @@
         with open(p, "rb") as f:
             shutil.copyfileobj(f, self.wfile, 65536)
 
+    def _gala_backup(self, q):
+        """GET /api/gala/backup[?archive=NAME]: the whole gala (or an archive) as one zip, streamed as it is made."""
+        g = self._gala()
+        if not g:
+            return self._json(400, {"error": "this portal has no data folder (--gala-data)"})
+        arc = q.get("archive") or None
+        try:
+            name = g.backup_name(arc)
+        except ValueError as e:
+            return self._json(404, {"error": str(e)})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''%s" % urllib.parse.quote(name))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            g.backup_write(self.wfile, arc, q.get("who") or "")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def _gala_upload(self, q):
         """POST /api/gala/upload?folder=inbox|S<n>/<folder>&filename=NAME, the file as the body."""
         g = self._gala()

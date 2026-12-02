@@ -412,7 +412,9 @@ function renderRestart(){
  $('#rs-sum').innerHTML=stat(s.sessions,'sessions')+stat(s.files,'files')+stat(size(s.bytes),'on disk')+stat(s.questions,'questions')+stat(s.documents,'documents')
   +(s.linked.length?`<div class="meta" style="align-self:center">Linked inbox folders, left alone: ${esc(s.linked.join(', '))}</div>`:'');
  const a=GALA.archives||[];
- $('#rs-arch').innerHTML=a.length?'<table>'+a.map(x=>`<tr><td><code>data/archive/${esc(x.name)}</code></td><td>${x.sessions} session${x.sessions===1?'':'s'} · ${x.files} files · ${size(x.bytes)}${x.questions?' · with questions':''}</td><td style="text-align:right;white-space:nowrap"><button type="button" data-rsres="${esc(x.name)}" data-q="${x.questions?1:''}">Restore</button> <button type="button" data-rsdel="${esc(x.name)}">Delete for good</button></td></tr>`).join('')+'</table>':'None yet.'}
+ const now=s.sessions||s.files?`<tr><td><b>The gala now</b></td><td>${s.sessions} session${s.sessions===1?'':'s'} · ${s.files} files · ${size(s.bytes)} · with questions</td><td style="text-align:right;white-space:nowrap"><button type="button" data-rsbak="">Download backup</button></td></tr>`:'';
+ $('#rs-arch').innerHTML=a.length||now?'<table>'+now+a.map(x=>`<tr><td><code>data/archive/${esc(x.name)}</code></td><td>${x.sessions} session${x.sessions===1?'':'s'} · ${x.files} files · ${size(x.bytes)}${x.questions?' · with questions':''}</td><td style="text-align:right;white-space:nowrap"><button type="button" data-rsbak="${esc(x.name)}">Download backup</button> <button type="button" data-rsres="${esc(x.name)}" data-q="${x.questions?1:''}">Restore</button> <button type="button" data-rsdel="${esc(x.name)}">Delete for good</button></td></tr>`).join('')+'</table>'
+  +'<div class="meta" style="margin-top:6px">A backup is one zip of everything: the files of every session, the ticks and confirmations, the questions and documents, and a manifest.json (with swims.json and swimmers.json) for importing the audit into the CGA Team Portal. It holds children\'s details: keep it safe.</div>':'None yet.'}
 function rsCheck(){const mode=(document.querySelector('input[name=rsmode]:checked')||{}).value,w=mode==='delete'?'DELETE':'RESTART';
  $('#rs-word').textContent=w;$('#rs-btn').disabled=$('#rs-confirm').value.trim().toUpperCase()!==w;$('#rs-btn').textContent=mode==='delete'?'Delete and restart':'Archive and restart'}
 $('#v-restart').addEventListener('input',rsCheck);$('#v-restart').addEventListener('change',rsCheck);
@@ -427,6 +429,9 @@ $('#rs-btn').addEventListener('click',async()=>{
   try{localStorage.removeItem('qa-drafts')}catch(e){}GSESS=0;galaSig='';loadGala()}
  catch(err){$('#rs-msg').textContent='';galaNotice(err.message,'error');rsCheck()}});
 $('#rs-arch').addEventListener('click',async ev=>{const r=ev.target.closest('[data-rsres]');if(r){rsRestore(r.dataset.rsres,!!r.dataset.q);return}
+ const k=ev.target.closest('[data-rsbak]');if(k){const arc=k.dataset.rsbak;
+  location.href='/api/gala/backup?key='+encodeURIComponent(KEY||'')+(arc?'&archive='+encodeURIComponent(arc):'')+'&who='+encodeURIComponent(me()||'');
+  galaNotice('Making the backup of '+(arc||'the gala now')+': the download starts in a moment and takes a minute or two for a whole gala.');return}
  const b=ev.target.closest('[data-rsdel]');if(!b)return;
  if(!await galaDialog({title:'Delete archive '+b.dataset.rsdel+' for good?',text:'Its files are deleted and can\'t be brought back.',ok:'Delete for good',cancel:'Keep it'}))return;
  galaPost('/api/gala/archive-delete',{name:b.dataset.rsdel}).then(()=>{galaNotice('Archive deleted.');galaSig='';loadGala()}).catch(err=>galaNotice(err.message,'error'))});

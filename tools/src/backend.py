@@ -2783,6 +2783,412 @@ class Gala:
         self._totals_at = 0
         self.log("Archive %s deleted for good" % name)
 
+    # ---- backup: the whole gala (or an archive) as one zip, with a manifest another system can import from
+    BACKUP_FORMAT = "cga-gala-audit-backup"
+    BACKUP_VERSION = 1
+
+    def backup_name(self, archive=None):
+        """The zip's file name: 'CGA Gala Audit backup - <meet> - <date time>.zip'."""
+        root = self._backup_root(archive)
+        meet = (self._backup_meet(root).get("name") or "gala").strip()
+        safe = re.sub(r"[^\w .,()&+-]", "", meet)[:60].strip() or "gala"
+        return "CGA Gala Audit backup - %s - %s.zip" % (safe, time.strftime("%Y-%m-%d_%H%M"))
+
+    def _backup_root(self, archive):
+        if not archive:
+            return self.root
+        p = os.path.join(self.root, "archive", archive)
+        if not re.fullmatch(r"[\w -]{1,80}", archive) or not os.path.isdir(p):
+            raise ValueError("no such archive")
+        return p
+
+    @staticmethod
+    def _backup_hy3_lines(path):
+        try:
+            if path.lower().endswith(".zip"):
+                import zipfile
+                with zipfile.ZipFile(path) as z:
+                    names = sorted((n for n in z.namelist() if n.lower().endswith(".hy3")),
+                                   key=lambda n: (not os.path.basename(n).lower().startswith("hfile"), n))
+                    data = z.read(names[0]) if names else b""
+            else:
+                with open(path, "rb") as f:
+                    data = f.read()
+        except Exception:
+            return []
+        return data.decode("latin-1").replace("\r\n", "\n").split("\n")
+
+    def _backup_entries_file(self, root):
+        """The newest Meet Manager entries export in any session of root."""
+        import glob
+        best = None
+        for d in sorted(glob.glob(os.path.join(root, "sessions", "S*", "meet"))):
+            for f in _ls(d):
+                p = os.path.join(d, f["name"])
+                low = f["name"].lower()
+                if f["dir"] or "result" in low or "final" in low or not low.endswith((".zip", ".hy3")):
+                    continue
+                if ("entr" in low or low.startswith("hfile")) and (best is None or f["mtime"] > best[0]):
+                    best = (f["mtime"], p)
+        return best[1] if best else None
+
+    def _backup_meet(self, root):
+        """Meet name, facility and dates from the entries export's B1 line."""
+        p = self._backup_entries_file(root)
+        for ln in self._backup_hy3_lines(p) if p else []:
+            if ln.startswith("B1"):
+                d = lambda s: "%s-%s-%s" % (s[4:8], s[0:2], s[2:4]) if re.fullmatch(r"\d{8}", s) else None  # noqa: E731
+                return {"name": ln[2:47].strip(), "facility": ln[47:92].strip(), "startDate": d(ln[92:100]),
+                        "endDate": d(ln[100:108]), "entriesFile": os.path.relpath(p, root)}
+        return {}
+
+    def _backup_swimmers(self, root):
+        """Swimmers and their entries from the entries export: ({mmId: swimmer}, {(event, heat, lane): mmId})."""
+        p = self._backup_entries_file(root)
+        swimmers, seats, team, cur = {}, {}, None, None
+        for ln in self._backup_hy3_lines(p) if p else []:
+            if ln.startswith("C1"):
+                team = {"team": ln[2:7].strip(), "teamName": ln[7:37].strip()}
+            elif ln.startswith("D1") and len(ln) > 99:
+                mm = ln[3:8].strip()
+                dob = ln[88:96]
+                swimmers[mm] = dict(team or {}, mmId=int(mm) if mm.isdigit() else mm, sex=ln[2],
+                                    lastName=ln[8:28].strip(), firstName=ln[28:48].strip(),
+                                    preferredName=ln[48:68].strip(), middleInitial=ln[68].strip(),
+                                    registrationId=ln[69:83].strip(),
+                                    dob="%s-%s-%s" % (dob[4:8], dob[0:2], dob[2:4]) if dob.isdigit() else None,
+                                    age=int(ln[97:99]) if ln[97:99].strip().isdigit() else None)
+            elif ln.startswith("E1") and len(ln) >= 42 and ln[38:42].strip().isdigit():
+                cur = (int(ln[38:42]), ln[3:8].strip())
+            elif ln.startswith("E2") and cur and len(ln) >= 26:
+                h, l = ln[20:23].strip(), ln[23:26].strip()
+                if h.isdigit() and l.isdigit() and int(h) > 0:
+                    seats[(cur[0], int(h), int(l))] = cur[1]
+                cur = None
+        return swimmers, seats
+
+    def _backup_seats(self, path, swimmers):
+        """{(event, heat, lane): Meet Manager swimmer id} from a merge results .hy3; swimmers not in the entries
+        export (added in Meet Manager later) are added to swimmers from its D1 lines."""
+        seats, cur, team = {}, None, None
+        for ln in self._backup_hy3_lines(path):
+            if ln.startswith("C1"):
+                team = {"team": ln[2:7].strip(), "teamName": ln[7:37].strip()}
+            elif ln.startswith("D1") and len(ln) > 99:
+                mm = ln[3:8].strip()
+                if mm and mm not in swimmers:
+                    dob = ln[88:96]
+                    swimmers[mm] = dict(team or {}, mmId=int(mm) if mm.isdigit() else mm, sex=ln[2],
+                                        lastName=ln[8:28].strip(), firstName=ln[28:48].strip(),
+                                        preferredName=ln[48:68].strip(), middleInitial=ln[68].strip(),
+                                        registrationId=ln[69:83].strip(),
+                                        dob="%s-%s-%s" % (dob[4:8], dob[0:2], dob[2:4]) if dob.isdigit() else None,
+                                        age=int(ln[97:99]) if ln[97:99].strip().isdigit() else None)
+            elif ln.startswith("E1") and len(ln) >= 42 and ln[38:42].strip().isdigit():
+                cur = (int(ln[38:42]), ln[3:8].strip())
+            elif ln.startswith("E2") and cur and len(ln) >= 26:
+                h, l = ln[20:23].strip(), ln[23:26].strip()
+                if h.isdigit() and l.isdigit() and int(h) > 0:
+                    seats[(cur[0], int(h), int(l))] = cur[1]
+                cur = None
+        return seats
+
+    @staticmethod
+    def _backup_event_info(desc):
+        """'Girls 9-10 200 LC Meter IM' -> sex, ages, distance, course, stroke (what can be read from it)."""
+        out = {"description": desc}
+        low = (desc or "").lower()
+        m = re.search(r"\b(girls|women|female|ladies|boys|men|male|mixed)\b", low)
+        if m:
+            out["sex"] = "X" if m.group(1) == "mixed" else "F" if m.group(1) in ("girls", "women", "female", "ladies") else "M"
+        m = re.search(r"\b(\d{1,2})\s*-\s*(\d{1,2})\b", low)
+        if m:
+            out["ageMin"], out["ageMax"] = int(m.group(1)), int(m.group(2))
+        else:
+            m = re.search(r"\b(\d{1,2})\s*&\s*(under|over|older|younger)\b", low)
+            if m:
+                k = "ageMax" if m.group(2) in ("under", "younger") else "ageMin"
+                out[k] = int(m.group(1))
+        m = re.search(r"\b(\d{2,4})\s+(lc|sc)\s+(meter|metre|yard)", low) or re.search(r"\b(\d{2,4})\s*m\b", low)
+        if m:
+            out["distance"] = int(m.group(1))
+            if m.lastindex and m.lastindex >= 3:
+                out["course"] = "SCY" if m.group(3) == "yard" else ("LCM" if m.group(2) == "lc" else "SCM")
+        for k, v in (("individual medley", "IM"), (" im", "IM"), ("medley", "Medley"), ("free", "Free"),
+                     ("back", "Back"), ("breast", "Breast"), ("butterfly", "Fly"), ("fly", "Fly")):
+            if k in " " + low:
+                out["stroke"] = v
+                break
+        out["relay"] = "relay" in low
+        return out
+
+    def _backup_events(self, root, n):
+        """Event number -> description, from the session's lane sheet transcriptions."""
+        import glob
+        out = {}
+        for p in glob.glob(os.path.join(root, "sessions", "S%d" % n, "ocr", "*-event*-lane*-p*.json")):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    d = json.load(f)
+                if isinstance(d.get("eventNumber"), int) and d.get("eventDescription"):
+                    out.setdefault(d["eventNumber"], d["eventDescription"])
+            except (OSError, ValueError, AttributeError):
+                pass
+        return out
+
+    @staticmethod
+    def _backup_kind(rel):
+        """What a file in the zip is (rel is its path under data/)."""
+        parts = rel.split("/")
+        name = parts[-1].lower()
+        if ".replaced" in parts:
+            return "replaced"
+        if parts[0] == "sessions" and len(parts) >= 3:
+            sub = parts[2]
+            if sub == "fixes.json":
+                return "fixes"
+            if sub == "meet":
+                if "final" in name:
+                    return "meet-final-results"
+                if "result" in name and name.endswith(".pdf"):
+                    return "meet-results-pdf"
+                if "result" in name:
+                    return "meet-results-export"
+                if name.endswith((".zip", ".hy3")):
+                    return "meet-entries"
+                return "meet-print"
+            if sub == "gen7":
+                return "gen7-race"
+            if sub == "scans":
+                return "scan-dq" if re.search(r"dq|disq", name) else "scan-etd" if re.search(r"etd|programme|program", name) else "scan-lane-sheets"
+            if sub == "ocr":
+                return "ocr-dq-codes" if name == "dq-codes.json" else "ocr"
+            if sub == "reports":
+                for rx, k in ((r"^event \d+ audit\.html$", "event-audit"), (r"^event \d+ times\.json$", "event-times"),
+                              (r"^event \d+ dqs\.json$", "event-dqs"), (r"^event \d+ checks\.json$", "event-checks"),
+                              (r"^event \d+ not entered\.json$", "event-not-entered"),
+                              (r"^event \d+ quick fixes\.json$", "event-quick-fixes"),
+                              (r"^event \d+ quick fixes\.html$", "event-quick-fixes-html"),
+                              (r"^event \d+ merge results.*\.hy3$", "event-merge-results"),
+                              (r"^event \d+ merge changes.*\.txt$", "event-merge-changes"),
+                              (r"^session \d+ final audit\.html$", "session-final-audit"),
+                              (r"^session \d+ audit\.html$", "session-audit"),
+                              (r"^session \d+ quick fixes\.json$", "session-quick-fixes"),
+                              (r"^session \d+ quick fixes\.html$", "session-quick-fixes-html"),
+                              (r"^session \d+ etd check\.txt$", "session-etd-check"),
+                              (r"\.hy3$", "session-merge-results")):
+                    if re.search(rx, name):
+                        return k
+                return "report-other"
+            return "session-other"
+        if rel == "state.json":
+            return "portal-state"
+        if parts[0] in ("unsorted", "ignored", "inbox"):
+            return parts[0]
+        return "other"
+
+    def backup_write(self, out, archive=None, who=""):
+        """Write the backup zip to out (a file object; need not be seekable): every file of the gala (or of the
+        archive) under data/, the board's questions and documents under board/, and at the top manifest.json
+        (what everything is, with a SHA-256 per file), swims.json (one row per swim, linked to the entries'
+        swimmers), swimmers.json and, for the gala now, confirmations.json."""
+        import zipfile
+        import hashlib
+        import glob
+        root = self._backup_root(archive)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        files, events_files = [], {}
+        packed = (".pdf", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".db")
+        zf = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True)
+
+        def add_file(src, arc, kind, extra=None):
+            h, size = hashlib.sha256(), 0
+            zi = zipfile.ZipInfo(arc, time.localtime(os.path.getmtime(src))[:6])
+            zi.compress_type = zipfile.ZIP_STORED if arc.lower().endswith(packed) else zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o644 << 16
+            with open(src, "rb") as f, zf.open(zi, "w", force_zip64=True) as w:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+                    size += len(chunk)
+                    w.write(chunk)
+            rec = dict({"path": arc, "kind": kind, "bytes": size, "sha256": h.hexdigest(),
+                        "modified": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(os.path.getmtime(src)))},
+                       **(extra or {}))
+            files.append(rec)
+            return rec
+
+        def add_json(arc, obj):
+            zf.writestr(zipfile.ZipInfo(arc, time.localtime()[:6]), json.dumps(obj, indent=1, ensure_ascii=False),
+                        zipfile.ZIP_DEFLATED)
+
+        # 1. the gala's files
+        tops = ["sessions", "unsorted", "ignored", "state.json"] + (["inbox"] if archive else [])
+        for top in tops:
+            base = os.path.join(root, top)
+            if os.path.isfile(base):
+                add_file(base, "data/" + top, self._backup_kind(top))
+                continue
+            for dp, dirs, fs in os.walk(base):
+                dirs[:] = sorted(d for d in dirs if not (d == "pages" and os.path.basename(dp) == "scans"))
+                for f in sorted(fs):
+                    src = os.path.join(dp, f)
+                    if f.startswith(".") or os.path.islink(src):
+                        continue
+                    rel = os.path.relpath(src, root).replace(os.sep, "/")
+                    m = re.match(r"sessions/S(\d+)/", rel)
+                    extra = {"session": int(m.group(1))} if m else {}
+                    e = re.search(r"\bevent\s*0*(\d+)", f.lower())
+                    if m and e:
+                        extra["event"] = int(e.group(1))
+                    rec = add_file(src, "data/" + rel, self._backup_kind(rel), extra)
+                    if m:
+                        events_files.setdefault(int(m.group(1)), []).append(rec)
+        # 2. the board: questions, answers and documents
+        if archive:
+            if os.path.exists(os.path.join(root, "portal-questions.db")):
+                add_file(os.path.join(root, "portal-questions.db"), "board/portal-questions.db", "board-database")
+            docs = os.path.join(root, "documents")
+        else:
+            import sqlite3
+            st = self.store
+            fd, tmp = tempfile.mkstemp(suffix=".db")
+            os.close(fd)
+            try:
+                with st.lock:
+                    st.db.commit()
+                    bk = sqlite3.connect(tmp)
+                    st.db.backup(bk)
+                    bk.close()
+                add_file(tmp, "board/portal-questions.db", "board-database")
+            finally:
+                os.unlink(tmp)
+            docs = st.docdir
+        for dp, dirs, fs in os.walk(docs) if os.path.isdir(docs) else []:
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for f in sorted(fs):
+                src = os.path.join(dp, f)
+                if not os.path.islink(src):
+                    add_file(src, "board/documents/" + os.path.relpath(src, docs).replace(os.sep, "/"), "board-document")
+        # 3. what it all is
+        meet = self._backup_meet(root)
+        swimmers, seats = self._backup_swimmers(root)
+        # the heats and lanes swum: from each event's newest merge results (the entries export has no seeding)
+        newest = {}
+        for r in files:
+            if r["kind"] == "event-merge-results" and r.get("event") is not None:
+                k = (r.get("session"), r["event"])
+                newest[k] = max(newest.get(k, ""), r["path"])
+        for (n, e), arc in newest.items():
+            seats.update(self._backup_seats(os.path.join(root, arc[len("data/"):]), swimmers))
+        by_name = {}
+        for s in swimmers.values():
+            by_name.setdefault(s["lastName"].lower(), []).append(s)
+        swims, sessions, confirms = [], [], []
+        for sd in sorted(glob.glob(os.path.join(root, "sessions", "S*")), key=lambda p: int(re.sub(r"\D", "", os.path.basename(p)) or 0)):
+            if not re.fullmatch(r"S\d+", os.path.basename(sd)):
+                continue
+            n = int(os.path.basename(sd)[1:])
+            recs = events_files.get(n, [])
+            latest = lambda kind, ev=None: max((r for r in recs if r["kind"] == kind and r.get("event") == ev),  # noqa: E731
+                                               key=lambda r: r["path"], default=None)
+            descs = self._backup_events(root, n)
+            evnos = sorted({r["event"] for r in recs if r.get("event") is not None and r["kind"].startswith("event-")} | set(descs))
+            evs = []
+            for e in evnos:
+                rep = {k: (latest(kind, e) or {}).get("path") for k, kind in (
+                    ("audit", "event-audit"), ("times", "event-times"), ("dqs", "event-dqs"), ("checks", "event-checks"),
+                    ("notEntered", "event-not-entered"), ("quickFixes", "event-quick-fixes"),
+                    ("mergeResults", "event-merge-results"), ("mergeChanges", "event-merge-changes"))}
+                for r in recs:
+                    if r["kind"] == "event-merge-results" and r.get("event") == e:
+                        r["latest"] = r["path"] == rep["mergeResults"]
+                ev = dict(self._backup_event_info(descs.get(e, "")), eventNo=e,
+                          scans=[r["path"] for r in recs if r.get("event") == e and r["kind"] == "scan-lane-sheets"],
+                          reports={k: v for k, v in rep.items() if v})
+                if not archive:
+                    try:
+                        cr = self.confirm_report(n, e)
+                        ev["confirmed"] = bool(cr.get("complete"))
+                        confirms.append(dict(cr, session=n))
+                    except Exception:
+                        pass
+                evs.append(ev)
+                # the swims, from the event's times.json, with the DQ slips and the swimmers they belong to
+                tj = os.path.join(sd, "reports", "Event %02d times.json" % e)
+                dj = os.path.join(sd, "reports", "Event %02d dqs.json" % e)
+                try:
+                    with open(tj, encoding="utf-8") as f:
+                        rows = json.load(f)
+                except (OSError, ValueError):
+                    rows = []
+                try:
+                    with open(dj, encoding="utf-8") as f:
+                        dqs = {(d.get("heat"), d.get("lane")): d for d in json.load(f) if isinstance(d, dict)}
+                except (OSError, ValueError):
+                    dqs = {}
+                for r in rows if isinstance(rows, list) else []:
+                    if not isinstance(r, dict):
+                        continue
+                    h, l, name = r.get("heat"), r.get("lane"), r.get("name") or ""
+                    last = name.split(",")[0].strip().lower()
+                    sw = swimmers.get(seats.get((e, h, l)) or "")
+                    match = "heat-lane" if sw and (not last or sw["lastName"].lower() == last) else None
+                    if match and not name:   # older times.json files have no names
+                        name = "%s, %s" % (sw["lastName"], sw.get("preferredName") or sw["firstName"])
+                    if not match and last:
+                        cands = [s for s in by_name.get(last, [])
+                                 if any(k[0] == e and v == str(s["mmId"]) for k, v in seats.items())] or by_name.get(last, [])
+                        sw, match = (cands[0], "name") if len(cands) == 1 else (None, None)
+                    elif not match:
+                        sw = None
+                    dq = dqs.get((h, l)) or {}
+                    status = "NS" if r.get("ns") else "DQ" if r.get("dq") else "ok" if _hund(r.get("final")) else "none"
+                    swims.append({
+                        "session": n, "eventNo": e, "heat": h, "lane": l, "name": name,
+                        "mmId": sw["mmId"] if sw else None, "team": sw.get("team") if sw else None, "match": match,
+                        "status": status, "final": _hund(r.get("final")), "official": _hund(r.get("official")),
+                        "tp": _hund(r.get("tp")), "pb": _hund(r.get("pb")), "swMedian": _hund(r.get("median")),
+                        "sw": [_hund(w.get("time")) for w in r.get("sw") or [] if isinstance(w, dict)],
+                        "doubt": bool(r.get("doubt")),
+                        "dq": {k: dq.get(k) for k in ("code", "codeText", "infraction", "source")} if dq else None})
+            srep = {k: (latest(kind) or {}).get("path") for k, kind in (
+                ("audit", "session-audit"), ("finalAudit", "session-final-audit"), ("quickFixes", "session-quick-fixes"),
+                ("etdCheck", "session-etd-check"), ("mergeResults", "session-merge-results"))}
+            for r in recs:
+                if r["kind"] == "session-merge-results":
+                    r["latest"] = r["path"] == srep["mergeResults"]
+            sessions.append({"session": n, "events": evs, "reports": {k: v for k, v in srep.items() if v},
+                             "meetFiles": [r["path"] for r in recs if r["kind"].startswith("meet-")]})
+        add_json("swimmers.json", sorted(swimmers.values(), key=lambda s: (s.get("team") or "", s["lastName"], s["firstName"])))
+        add_json("swims.json", swims)
+        if confirms:
+            add_json("confirmations.json", confirms)
+        courses = {ev.get("course") for s in sessions for ev in s["events"] if ev.get("course")}
+        slug = lambda t: re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", t.lower())).strip("-")  # noqa: E731
+        name = meet.get("name") or ""
+        cands = []
+        for nm in (name, re.sub(r"\s*-\s*\d{4}\s*$", "", name)):
+            for d in (meet.get("startDate"), meet.get("endDate")):
+                if nm and d and "%s-%s" % (d, slug(nm)) not in cands:
+                    cands.append("%s-%s" % (d, slug(nm)))
+        manifest = {
+            "format": self.BACKUP_FORMAT, "formatVersion": self.BACKUP_VERSION, "createdAt": stamp,
+            "createdBy": who or "", "portal": "CGA Gala Audit",
+            "source": {"kind": "archive", "archive": archive} if archive else {"kind": "live"},
+            "gala": dict(meet, course=courses.pop() if len(courses) == 1 else None, galaIdCandidates=cands),
+            "times": "whole hundredths of a second",
+            "sessions": sessions,
+            "counts": {"files": len(files), "bytes": sum(f["bytes"] for f in files), "swimmers": len(swimmers),
+                       "swims": len(swims), "swimsMatched": sum(1 for s in swims if s["mmId"] is not None),
+                       "events": sum(len(s["events"]) for s in sessions)},
+            "extraFiles": ["swimmers.json", "swims.json"] + (["confirmations.json"] if confirms else []),
+            "files": files}
+        add_json("manifest.json", manifest)
+        zf.close()
+        self.log("Backup downloaded by %s%s: %d files" % (who or "someone", " (archive %s)" % archive if archive else "",
+                                                          len(files)))
+        return manifest["counts"]
+
     # ---- updates from GitHub (the portal folder is a git clone; update.sh does the work)
     def project_dir(self):
         return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # portal/portal.py -> the project
