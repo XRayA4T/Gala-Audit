@@ -31,6 +31,48 @@ STAMP_NOTE = ("Put the date and time you write it in the file name in place of `
 SETTLE = 6   # seconds a new file's size and time must stay the same before it is taken (it may still be copying)
 
 
+def _meet_events(path):
+    """Meet Manager's meet events export (.zip with an .ev3/.hyv, or either file): {event: {round, relay, sex, groups,
+    session, day}}. The same reading as gala-ocr's hy3.meet_events: one row per sub-event (101A 14-15, 101B 16-109),
+    whose ages are the event's groups; an open top (109 in the .ev3, 0 in the .hyv) is 200."""
+    import zipfile
+    try:
+        if path.lower().endswith(".zip"):
+            with zipfile.ZipFile(path) as z:
+                names = sorted((x for x in z.namelist() if x.lower().endswith((".ev3", ".hyv"))),
+                               key=lambda x: not x.lower().endswith(".ev3"))
+                if not names:
+                    return {}
+                name, text = names[0], z.read(names[0]).decode("latin-1")
+        else:
+            name, text = path, open(path, encoding="latin-1").read()
+    except Exception:
+        return {}
+    ev3 = name.lower().endswith(".ev3")
+    out = {}
+    for ln in text.splitlines()[1:]:
+        f = [x.strip() for x in ln.split(";")]
+        try:
+            if ev3 and len(f) >= 26:
+                e, rnd, relay, sex, lo, hi = int(f[0]), f[2], f[4] == "R", f[5], int(f[6] or 0), int(f[7] or 0)
+                sess, day = int(f[21] or 0), int(f[23] or 0)
+            elif not ev3 and len(f) >= 8:
+                m = re.fullmatch(r"(\d+)[A-Za-z]?", f[0])
+                e, rnd, sex, relay, lo, hi = int(m[1]), f[1], {"F": "W"}.get(f[2], f[2]), f[3] == "R", int(f[4] or 0), int(f[5] or 0)
+                sess, day = 0, 0
+            else:
+                continue
+        except (ValueError, TypeError):
+            continue
+        hi = 200 if hi == 0 or hi >= 99 else hi
+        ev = out.setdefault(e, {"round": rnd, "relay": relay, "sex": sex, "groups": [], "session": sess, "day": day})
+        if [lo, hi] not in ev["groups"]:
+            ev["groups"].append([lo, hi])
+    for ev in out.values():
+        ev["groups"].sort()
+    return out
+
+
 def round_of(desc):
     """The round in a Meet Manager or Gen7 event title or session report row: "P" (Prelims, Heats), "S" (Swim-off),
     "F" (Finals), or ""."""
@@ -543,6 +585,7 @@ class Gala:
         """Events swum as prelims and a final: a Prelims row in a session report, or prelims seeding (E2P) in the
         entries export."""
         out = {e for s in self._plan_details() for e, r in s.get("rounds", {}).items() if r == "P"}
+        out |= {e for e, v in self.meet_events().items() if v["round"] == "P"}   # the meet events export's
         for m in self.sessions():
             f = self.meet_files(m)["entries"]
             if f:
@@ -728,7 +771,7 @@ class Gala:
     def meet_files(self, n):
         """The session's Meet Manager files by kind: entries, results, final, codes, print."""
         out = {"entries": [], "results": [], "final": [], "codes": [], "lanesprint": [], "print": [], "sessions": [],
-               "resultspdf": []}
+               "resultspdf": [], "events": []}
         for f in _ls(self.sdir(n, "meet")):
             if f["dir"]:
                 continue
@@ -765,6 +808,19 @@ class Gala:
             if self.results_pdf_session(path):
                 return "resultspdf"
             return "lanesprint" if self.lane_print(path)["events"] else "print"
+        # Meet Manager's meet events export ("Meet Events-<meet>.zip", its .ev3 or .hyv): each event's round type and
+        # age groups. Before the entries check: it isn't an entries export.
+        if ext in (".ev3", ".hyv") or "meet events" in name:
+            return "events"
+        if ext == ".zip":
+            try:
+                import zipfile
+                with zipfile.ZipFile(path) as z:
+                    inner = [x.lower() for x in z.namelist()]
+                if any(x.endswith((".ev3", ".hyv")) for x in inner) and not any(x.endswith(".hy3") for x in inner):
+                    return "events"
+            except Exception:
+                pass
         # A finals entries export ("Meet Entries-... finals", the final seeded) is an entries export, not the final
         # merge results export.
         if ("entr" in name or name.startswith("hfile")) and "result" not in name:
@@ -1499,7 +1555,10 @@ class Gala:
                 "folders": {k: _ls(self.sdir(n, k)) if k != "ocr" else
                             sorted(_ls(self.sdir(n, k)), key=lambda f: -f["mtime"])[:12] for k in SESSION_KEYS},
                 "ocrCount": len(ocr), "handFixCount": len(hand),
-                "round": self.session_round(n), "ageGroups": self.age_groups(), "prelimsFinals": bool(pf)}
+                "round": self.session_round(n), "ageGroups": self.age_groups(), "prelimsFinals": bool(pf),
+                "meetEventsFile": os.path.relpath(self.meet_events_file(), self.root) if self.meet_events_file() else None,
+                "meetEventsCount": len(self.meet_events()),
+                "eventGroups": {str(e): self.event_groups(e) for e in self.meet_events()}}
 
     def reading_view(self):
         r = self.reading
@@ -1779,6 +1838,9 @@ class Gala:
                       for m in [re.fullmatch(r"S%d:e(\d+):handtimes" % n, k)] if m)
         if hand:   # events timed by hand only (gala-ocr 1.6.10+)
             out += ["--hand-times", ",".join(map(str, hand))]
+        mev = self.meet_events_file()
+        if mev and self.meet_events():   # each event's own age groups and round type (gala-ocr 1.7.2+)
+            out += ["--meet-events", mev]
         rnd = self.session_round(n)
         if rnd:   # a session of a prelims/finals gala (gala-ocr 1.7.0+): its round, the finals' age groups, and for a
             out += ["--round", rnd]   # final the merge results of the event's prelims
@@ -1795,6 +1857,32 @@ class Gala:
             # TP when TP and PB agree with each other but not with the watches. Set by ticking S<n>:watchrule.
             out += ["--watches-over-pad"]
         return out
+
+    def meet_events_file(self):
+        """The gala's newest meet events export (Meet Manager's "Meet Events-<meet>.zip", .ev3 or .hyv), whichever
+        session it was filed in: its path, or None."""
+        return self._memo("meetevents", self._meet_events_file_now)
+
+    def _meet_events_file_now(self):
+        best = None
+        for m in self.sessions():
+            f = self.meet_files(m)["events"]
+            if f and (best is None or f[-1]["mtime"] > best[1]["mtime"]):
+                best = (m, f[-1])
+        return os.path.join(self.sdir(best[0], "meet"), best[1]["name"]) if best else None
+
+    def meet_events(self):
+        """{event: {round, relay, sex, groups: [(lo, hi)], session, day}} from the meet events export (the same reading
+        as gala-ocr's hy3.meet_events), or {} without one. round "P" is prelims and a final, "F" a timed final; an
+        open top age is 200."""
+        path = self.meet_events_file()
+        return (self._cached("meetevents", path, _meet_events) or {}) if path else {}
+
+    def event_groups(self, e):
+        """Event e's own age groups as text ("14-15, 16 & over") from the meet events export, or ""."""
+        g = (self.meet_events().get(e) or {}).get("groups") or []
+        return ", ".join("%d & over" % lo if hi >= 200 else "%d & under" % hi if lo <= 0 else str(lo) if lo == hi
+                         else "%d-%d" % (lo, hi) for lo, hi in g)
 
     def age_groups(self):
         """The finals' age groups set for the gala (e.g. "14-15,16O"), from the checklist (a tick S<n>:agegroups=...)."""
@@ -1911,7 +1999,9 @@ class Gala:
             + [[k, [[f["name"], f["mtime"]] for f in [self.meet_wide(n, k)[1]] if f]] for k in ("entries", "results")] \
             + [["codes", []]] \
             + [["notSwum", ev.get("notSwum") or []]] + [["confirmed", self.confirm_digest(n, e)]] \
-            + [["prelims", [prelims, os.path.getmtime(prelims)] if prelims else None], ["ageGroups", self.age_groups()]]
+            + [["prelims", [prelims, os.path.getmtime(prelims)] if prelims else None], ["ageGroups", self.age_groups()]] \
+            + ([["meetEvents", self.event_groups(e), (self.meet_events().get(e) or {}).get("round")]]
+               if self.meet_events().get(e) else [])
         return {"complete": not missing, "missing": missing, "read": read, "uncoded": uncoded, "ev": ev,
                 "sig": hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]}
 

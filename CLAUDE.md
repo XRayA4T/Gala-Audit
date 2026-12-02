@@ -20,7 +20,7 @@ each one into its session:
 
 | Folder | What | Who writes it |
 |---|---|---|
-| `data/sessions/S<n>/meet/` | Meet Manager files: the session's **entries export** (`Meet Entries-…zip` / `Hfile…hy3`), the **final** merge results export, the **session report** (one per gala: which events are in each session, so one entries export can serve every session), the **printed lane sheets** (Meet Manager's PDF, not a scan) and other prints | people |
+| `data/sessions/S<n>/meet/` | Meet Manager files: the session's **entries export** (`Meet Entries-…zip` / `Hfile…hy3`), the **final** merge results export, the **session report** (one per gala: which events are in each session, so one entries export can serve every session), the **meet events export** (`Meet Events-…zip`, once per gala at the start: each event's age groups and whether it has prelims and a final), the **printed lane sheets** (Meet Manager's PDF, not a scan) and other prints | people |
 | `data/sessions/S<n>/gen7/` | **Gen7 race PDFs**, one per race (a reprint replaces the earlier copy) | people |
 | `data/sessions/S<n>/scans/` | **Lane sheet packs, one per event** (`Event 03 Lane Sheets.pdf`), DQ slip batches (`DQ…`), the ETD programme (`ETD…`) | people |
 | `data/sessions/S<n>/ocr/` | Your gala-ocr output for the session, and `dq-codes.json` | **you** |
@@ -70,7 +70,8 @@ apart: the event questions say the round, and each transcription gets `"round"` 
 A **swim-off** (Meet Manager's event `306S`, timed by Gen7 as an extra prelims heat, not on the ETD programme) comes
 as its own lane sheet pack in the prelims session: name its files `-event306S-lane…`. Relay lane sheets print the four
 swimmers under the team: record them in the row's `"relay"`. Written start times on the ETD (`14:54`) are not race
-numbers. The portal passes `--round`, `--prelims` and the gala's finals age groups (set on the checklist) to the
+numbers. The portal passes `--round`, `--prelims`, `--meet-events` (Meet Manager's meet events export: each event's own age
+groups, gala-ocr 1.7.2) and the gala's finals age groups (set on the checklist, for events the export lacks) to the
 scripts itself.
 
 Swimmers' names: when the entries file has a **preferred name** (D1 columns 49-68, a nickname in place of the legal first name),
