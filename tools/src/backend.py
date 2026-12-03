@@ -155,6 +155,14 @@ def _unique(folder, name):
     return cand
 
 
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 def _read_fixes(path):
     """The Quick Fix list audit_report.py --quick-fixes writes as JSON: [{event, heat, lane, inFile, checks, scans}]."""
     try:
@@ -1412,6 +1420,23 @@ class Gala:
             if r["desc"]:
                 desc.setdefault(r["event"], r["desc"])
         hand = self.fixes(n)
+        # Which Gen7 race each heat is, by race number, where Gen7's own heat label may be wrong (an operator's heat
+        # count that jumped): a race chosen in the portal ({"E-H": {"race": N}}), else the ETD programme's number.
+        by_race = {r["race"]: r for r in races}
+        race_for = {}
+        for o in ocr:
+            if re.search(r"-p\d{3}\.json$", o) and not OCR_LANE.search(o) and not OCR_SLIP.search(o):
+                pg = self._cached("etdpage", os.path.join(self.sdir(n, "ocr"), o), _read_json) or {}
+                for h_ in pg.get("heats") or [] if isinstance(pg, dict) else []:
+                    try:
+                        if h_.get("raceNumber"):
+                            race_for.setdefault((int(h_["eventNumber"]), int(h_["heat"])), int(h_["raceNumber"]))
+                    except (TypeError, ValueError, AttributeError):
+                        pass
+        for k_, f_ in hand.items():
+            m_ = re.fullmatch(r"(\d+)-(\d+)", k_)
+            if m_ and str((f_ or {}).get("race") or "").isdigit():
+                race_for[(int(m_.group(1)), int(m_.group(2)))] = int(f_["race"])
         printed, prints, print_heats, print_lanes = {}, [], {}, {}
         mine = set(expected) | {r["event"] for r in races}
         for m, name, info in self.all_prints():
@@ -1486,6 +1511,12 @@ class Gala:
                 t_ = re.fullmatch(r"(\d+)-(\d+)", str((f_ or {}).get("timedIn") or ""))
                 if m_ and t_ and int(t_.group(2)) in gen7_by_event.get(int(t_.group(1)), {}):
                     gen7_by_event.setdefault(e, {}).setdefault(int(m_.group(1)), gen7_by_event[int(t_.group(1))][int(t_.group(2))])
+            relabelled = {}
+            for (e_, h_), rn_ in race_for.items():   # a heat whose race Gen7 labelled as another heat
+                r_ = by_race.get(rn_)
+                if e_ == e and r_ and r_["event"] == e and r_["heat"] != h_ and h_ not in gen7_by_event.get(e, {}):
+                    gen7_by_event.setdefault(e, {})[h_] = r_
+                    relabelled[str(h_)] = {"race": rn_, "gen7Heat": r_["heat"]}
             have = sorted(gen7_by_event.get(e, {}))
             if hand_t:
                 not_swum = sorted(set(not_swum) | {h for h in range(1, heats + 1) if h not in have})
@@ -1519,6 +1550,7 @@ class Gala:
                            "gen7Missing": [h for h in range(1, heats + 1) if h not in have and h not in not_swum],
                            "notSwum": [] if hand_t else not_swum, "notSwumBy": ns.get("by") if not_swum and not hand_t else None,
                            "handTimes": bool(hand_t),
+                           "relabelled": relabelled,
                            "multiRaces": {str(h): sorted(v) for h, v in sorted(timed.get(e, {}).items()) if len(v) > 1},
                            "expected": bool(x), "lanes": len(x.get("lanes", [])) or len(print_lanes.get(e, ())) or None,
                            "packs": [p["name"] for p in pk], "printed": printed.get(e, []), "ocrLanes": len(lanes_done.get(e, ())),

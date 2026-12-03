@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.10"
+VERSION = "0.16.11"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -823,6 +823,14 @@ def _unique(folder, name):
         cand = "%s (%d)%s" % (base, i, ext)
         i += 1
     return cand
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 
 
 def _read_fixes(path):
@@ -2082,6 +2090,23 @@ class Gala:
             if r["desc"]:
                 desc.setdefault(r["event"], r["desc"])
         hand = self.fixes(n)
+        # Which Gen7 race each heat is, by race number, where Gen7's own heat label may be wrong (an operator's heat
+        # count that jumped): a race chosen in the portal ({"E-H": {"race": N}}), else the ETD programme's number.
+        by_race = {r["race"]: r for r in races}
+        race_for = {}
+        for o in ocr:
+            if re.search(r"-p\d{3}\.json$", o) and not OCR_LANE.search(o) and not OCR_SLIP.search(o):
+                pg = self._cached("etdpage", os.path.join(self.sdir(n, "ocr"), o), _read_json) or {}
+                for h_ in pg.get("heats") or [] if isinstance(pg, dict) else []:
+                    try:
+                        if h_.get("raceNumber"):
+                            race_for.setdefault((int(h_["eventNumber"]), int(h_["heat"])), int(h_["raceNumber"]))
+                    except (TypeError, ValueError, AttributeError):
+                        pass
+        for k_, f_ in hand.items():
+            m_ = re.fullmatch(r"(\d+)-(\d+)", k_)
+            if m_ and str((f_ or {}).get("race") or "").isdigit():
+                race_for[(int(m_.group(1)), int(m_.group(2)))] = int(f_["race"])
         printed, prints, print_heats, print_lanes = {}, [], {}, {}
         mine = set(expected) | {r["event"] for r in races}
         for m, name, info in self.all_prints():
@@ -2156,6 +2181,12 @@ class Gala:
                 t_ = re.fullmatch(r"(\d+)-(\d+)", str((f_ or {}).get("timedIn") or ""))
                 if m_ and t_ and int(t_.group(2)) in gen7_by_event.get(int(t_.group(1)), {}):
                     gen7_by_event.setdefault(e, {}).setdefault(int(m_.group(1)), gen7_by_event[int(t_.group(1))][int(t_.group(2))])
+            relabelled = {}
+            for (e_, h_), rn_ in race_for.items():   # a heat whose race Gen7 labelled as another heat
+                r_ = by_race.get(rn_)
+                if e_ == e and r_ and r_["event"] == e and r_["heat"] != h_ and h_ not in gen7_by_event.get(e, {}):
+                    gen7_by_event.setdefault(e, {})[h_] = r_
+                    relabelled[str(h_)] = {"race": rn_, "gen7Heat": r_["heat"]}
             have = sorted(gen7_by_event.get(e, {}))
             if hand_t:
                 not_swum = sorted(set(not_swum) | {h for h in range(1, heats + 1) if h not in have})
@@ -2189,6 +2220,7 @@ class Gala:
                            "gen7Missing": [h for h in range(1, heats + 1) if h not in have and h not in not_swum],
                            "notSwum": [] if hand_t else not_swum, "notSwumBy": ns.get("by") if not_swum and not hand_t else None,
                            "handTimes": bool(hand_t),
+                           "relabelled": relabelled,
                            "multiRaces": {str(h): sorted(v) for h, v in sorted(timed.get(e, {}).items()) if len(v) > 1},
                            "expected": bool(x), "lanes": len(x.get("lanes", [])) or len(print_lanes.get(e, ())) or None,
                            "packs": [p["name"] for p in pk], "printed": printed.get(e, []), "ocrLanes": len(lanes_done.get(e, ())),
@@ -6924,7 +6956,7 @@ function renderChecklist(){setTimeout(swAll,0);
     <td><span class="evname">Event ${e.event}</span>${e.roundLabel?` <span class="rbadge" title="${e.round==='P'?'The prelims of a prelims/finals event':'The final of a prelims/finals event (one heat per age group, and a multiclass heat for impaired swimmers)'}">${esc(e.roundLabel)}</span>`:''}${e.desc?`<div class="sm">${esc(e.desc)}</div>`:''}<label class="sm" title="No Gen7 race (e.g. a hand-timed time trial): audited and merged from the lane sheet watches">${tickBox(key+':handtimes','Event '+e.event+' hand times only')} hand times only</label>${!e.expected&&s.entriesFile?'<div class="sm gwarn">not in the entries</div>':''}${t?`<div class="sm">ticked by ${esc(t.by)}</div>`:''}</td>
     <td class="c">${e.printed.length?'<span class="ok" title="'+esc(e.printed.map(x=>x.split('/').pop()).join(', '))+'">✓</span>':'<span class="no" title="No printed lane sheets for this event">–</span>'}</td>
     <td>${e.packs.length?e.packs.map(p=>link(s,'scans',p)).join('<br>'):'<span class="no">–</span>'}</td>
-    <td class="c">${g7}${e.gen7Missing.length&&e.gen7.length?`<div class="sm">missing ${esc(e.gen7Missing.join(', '))}</div>`:''}${(e.notSwum||[]).length?`<div class="sm" title="${esc('Confirmed by '+(e.notSwumBy||'someone'))}">not swum ${esc(e.notSwum.join(', '))}</div>`:''}${Object.entries(e.multiRaces||{}).map(([h,rs])=>{const p=(e.racePicks||{})[h];return `<div class="sm warn" title="${esc(p?'Race '+p+' was chosen for heat '+h+' in the portal':'Two or more Gen7 races have times for this heat: the lane sheets will be used to work out which race is the heat (and you will be asked if they can\'t tell)')}">⚠ heat ${esc(h)}: races ${esc(rs.join(', '))} have times${p?' · race '+esc(p)+' chosen':''}</div>`}).join('')}</td>
+    <td class="c">${g7}${e.gen7Missing.length&&e.gen7.length?`<div class="sm">missing ${esc(e.gen7Missing.join(', '))}</div>`:''}${(e.notSwum||[]).length?`<div class="sm" title="${esc('Confirmed by '+(e.notSwumBy||'someone'))}">not swum ${esc(e.notSwum.join(', '))}</div>`:''}${Object.entries(e.relabelled||{}).map(([h,r])=>`<div class="sm" title="${esc('Gen7 labelled race '+r.race+' as heat '+r.gen7Heat+'; the ETD programme (or a race chosen in the portal) has it as heat '+h)}">heat ${esc(h)} = race ${esc(r.race)} (Gen7: heat ${esc(r.gen7Heat)})</div>`).join('')}${Object.entries(e.multiRaces||{}).map(([h,rs])=>{const p=(e.racePicks||{})[h];return `<div class="sm warn" title="${esc(p?'Race '+p+' was chosen for heat '+h+' in the portal':'Two or more Gen7 races have times for this heat: the lane sheets will be used to work out which race is the heat (and you will be asked if they can\'t tell)')}">⚠ heat ${esc(h)}: races ${esc(rs.join(', '))} have times${p?' · race '+esc(p)+' chosen':''}</div>`}).join('')}</td>
     <td class="c">${e.ocrLanes?e.ocrLanes+(e.lanes?'/'+e.lanes:''):'–'}</td>
     <td>${e.report?link(s,'reports',e.report):'–'}</td>
     <td>${mergeCell}</td><td class="c">${fxCell}</td>
