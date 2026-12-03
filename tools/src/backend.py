@@ -1881,8 +1881,8 @@ class Gala:
     def event_groups(self, e):
         """Event e's own age groups as text ("14-15, 16 & over") from the meet events export, or ""."""
         g = (self.meet_events().get(e) or {}).get("groups") or []
-        return ", ".join("%d & over" % lo if hi >= 200 else "%d & under" % hi if lo <= 0 else str(lo) if lo == hi
-                         else "%d-%d" % (lo, hi) for lo, hi in g)
+        return ", ".join("open" if lo <= 0 and hi >= 200 else "%d & over" % lo if hi >= 200 else "%d & under" % hi
+                         if lo <= 0 else str(lo) if lo == hi else "%d-%d" % (lo, hi) for lo, hi in g)
 
     def age_groups(self):
         """The finals' age groups set for the gala (e.g. "14-15,16O"), from the checklist (a tick S<n>:agegroups=...)."""

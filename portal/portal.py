@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.9"
+VERSION = "0.16.10"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -2551,8 +2551,8 @@ class Gala:
     def event_groups(self, e):
         """Event e's own age groups as text ("14-15, 16 & over") from the meet events export, or ""."""
         g = (self.meet_events().get(e) or {}).get("groups") or []
-        return ", ".join("%d & over" % lo if hi >= 200 else "%d & under" % hi if lo <= 0 else str(lo) if lo == hi
-                         else "%d-%d" % (lo, hi) for lo, hi in g)
+        return ", ".join("open" if lo <= 0 and hi >= 200 else "%d & over" % lo if hi >= 200 else "%d & under" % hi
+                         if lo <= 0 else str(lo) if lo == hi else "%d-%d" % (lo, hi) for lo, hi in g)
 
     def age_groups(self):
         """The finals' age groups set for the gala (e.g. "14-15,16O"), from the checklist (a tick S<n>:agegroups=...)."""
@@ -6944,6 +6944,7 @@ function renderChecklist(){setTimeout(swAll,0);
     s.sessionsFile?[`<a href="${esc(galaHref(s.sessionsFile))}" target="_blank" rel="noopener">${esc(s.sessionsName)}</a>`+(s.sessionName?` <span class="meta">(${esc(s.sessionName)}${s.sessionsSession!==s.n?'; in session '+s.sessionsSession:''})</span>`:'')]:[],'S'+s.n+'/meet')}
   ${clRow(s,'S'+s.n+':meetevents','Meet events export (Meet Manager)','<b>Once for the whole gala, at the start</b>: Meet Manager\'s meet events export (<code>Meet Events-…zip</code>, or its <code>.ev3</code>). It gives each event\'s age groups, which places are worked out in, and which events have prelims and a final. Without it the portal goes by the session reports and the age groups below.',
     s.meetEventsFile?[`<a href="${esc(galaHref(s.meetEventsFile.replace(/^data\//,'')))}" target="_blank" rel="noopener">${esc(s.meetEventsFile.split('/').pop())}</a> <span class="meta">(${s.meetEventsCount} events)</span>`]:[],'S'+s.n+'/meet')}
+  ${s.meetEventsCount?(()=>{const g=s.eventGroups||{};const rows=(s.events||[]).filter(e=>g[e.event]).map(e=>`<tr><td>${esc(e.event)}</td><td>${esc(g[e.event])}</td></tr>`).join('');return `<div class="cl-row"><div class="cl-t">Age groups (from the meet events export)</div><div class="sm meta">Each event's own age groups, as set in Meet Manager: places are worked out in these groups, and a final is swum one heat per group.</div><div>${rows?`<table class="sm"><tr><th>Event</th><th>Age groups</th></tr>${rows}</table>`:((s.events||[]).length?'<span class="sm gwarn">none of this session\'s events are in the export</span>':'<span class="sm meta">shown once the session\'s events are known (its session report or lane sheets)</span>')}</div></div>`})():''}
   ${s.prelimsFinals?`<div class="cl-row"><div class="cl-t">Finals age groups</div><div class="sm meta">A gala with prelims and finals: the finals are swum and placed by age group (one heat each, and a multiclass heat for impaired swimmers, marked % in Meet Manager), and the prelims are placed in the same groups. Set them for the gala as on the finals programme, e.g. <code>14-15 16+</code> (an age outside them counts in the last group).</div><div><input type="text" size="18" data-agval="${esc(s.n)}" value="${esc((s.ageGroups||'').split(',').join(' '))}" placeholder="14-15 16+" aria-label="Finals age groups"> <button type="button" data-agsave="${esc(s.n)}" data-agold="${esc((s.ageGroups||'').split(',').join(' '))}">Save</button>${s.meetEventsCount?' <span class="sm meta">each event\'s own groups come from the meet events export; this is used only for an event it doesn\'t have</span>':s.ageGroups?'':' <span class="sm gwarn">not set: places use the CGA age groups</span>'}</div></div>`:''}
   ${clRow(s,'S'+s.n+':lanesprint','Printed lane sheets (Meet Manager)','The lane sheet PDF Meet Manager printed for the session (not the scan). Claude copies the names, ages, teams and seed times from it, which is much more accurate than reading them off the scans. Bring it in before the first event.',
     s.lanePrints.map(p=>`<a href="${esc(galaHref(p.path))}" target="_blank" rel="noopener">${esc(p.name)}</a>`+` <span class="meta">(${p.sheets} sheet${p.sheets===1?'':'s'}, event${p.events.length===1?'':'s'} ${esc(evRange(p.events))})</span>`),'S'+s.n+'/meet')}
