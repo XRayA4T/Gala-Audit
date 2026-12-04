@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.13"
+VERSION = "0.16.14"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -3316,8 +3316,6 @@ class Gala:
             raise ValueError("result must be OK, NS or DQ")
         if t and not re.fullmatch(r"(?:\d{1,2}:)?\d{1,2}\.\d{2}", t):
             raise ValueError("time must look like 1:05.32 or 32.10")
-        if status == "DQ" and not code:
-            raise ValueError("a DQ needs its code")
         watches = {}
         for col, w in (fix.get("watches") or {}).items():
             if not str(col).isdigit() or not isinstance(w, dict):
@@ -4561,8 +4559,6 @@ class Gala:
             code = str(d.get("code") or "").strip()[:6]
             if action not in ("", "confirm", "withdraw"):
                 raise ValueError("confirm or withdraw the DQ")
-            if action == "confirm" and not code:
-                raise ValueError("a DQ needs its code")
             if action == "withdraw" and not reason:
                 raise ValueError("give the reason the DQ is withdrawn")
             with self.lock:
@@ -4580,7 +4576,7 @@ class Gala:
             else:
                 self._confirm_fix(n, e, h, ln, who, status="", code="")
             self.log("Session %d event %d heat %d lane %d: %s" % (
-                n, e, h, ln, {"confirm": "DQ %s confirmed" % code, "withdraw": "DQ withdrawn: %s" % reason}.get(action, "DQ decision taken back")))
+                n, e, h, ln, {"confirm": ("DQ %s confirmed" % code) if code else "DQ confirmed with no code", "withdraw": "DQ withdrawn: %s" % reason}.get(action, "DQ decision taken back")))
             return
         if kind == "entry":
             row = next((r for r in c["entries"]["rows"] if "%s.%s" % (r["h"], r["l"]) == k), None)
@@ -4621,8 +4617,6 @@ class Gala:
                     raise ValueError("a swim needs its time, like 1:05.32")
                 if t and not re.fullmatch(r"(?:\d{1,2}:)?\d{1,2}\.\d{2}", t):
                     raise ValueError("time must look like 1:05.32 or 32.10")
-                if status == "DQ" and not code:
-                    raise ValueError("a DQ needs its code")
                 if not reason:
                     raise ValueError("give the reason the result is changed")
             with self.lock:
@@ -6959,7 +6953,7 @@ function renderChecklist(){setTimeout(swAll,0);
         ${(()=>{const w=qfTimes(f,hf),sw=qfSwimmer(s,e,f,hf);f._block=!!(w||sw);f._watch=!!w;return w+sw})()}
         <label>Result <select name="status"><option value="">as audited</option><option value="OK"${hf.status==='OK'?' selected':''}>Swam</option><option value="NS"${hf.status==='NS'?' selected':''}>No-show</option><option value="DQ"${hf.status==='DQ'?' selected':''}>DQ</option></select></label>
         ${f._block&&!hf.time?'':`<label>Time <input name="time" value="${esc(hf.time||'')}" placeholder="m:ss.hh" size="8"></label>`}
-        <label class="qfcode"${hf.status==='DQ'?'':' hidden'}>Code <input name="code" value="${esc(hf.code||'')}" list="dqcodes" size="6"></label>
+        <label class="qfcode"${hf.status==='DQ'?'':' hidden'}>Code <input name="code" value="${esc(hf.code||'')}" list="dqcodes" size="6" placeholder="none" title="Leave empty for a DQ with no code"></label>
         <label class="qfnote">Note <input name="note" value="${esc(hf.note||'')}" placeholder="what was fixed"></label>
         <label class="qfnote" title="The swimmer swam another event in this heat: the swim counts for their entry in that event">Counts for event <input name="swimsEvent" value="${esc(hf.swimsEvent||'')}" size="3" inputmode="numeric" placeholder="–"></label>
         <label class="qfnote" title="Swum in another event's heat (e.g. a time trial in event 8 heat 1): its Gen7 race times this swim">Timed in <input name="timedIn" value="${esc(hf.timedIn||'')}" size="5" placeholder="event-heat"></label>
@@ -7094,8 +7088,7 @@ document.addEventListener('submit',async ev=>{const fm=ev.target.closest('form.q
  const pick=fm.querySelector('input[name=swpick]:checked');if(pick&&pick.value)d.swimmer={id:pick.value,name:pick.dataset.name};
  const swb=fm.querySelector('.qfsw[data-add]');if(swb){if(!d.swimmer){fm.querySelector('[data-fixmsg]').textContent='Pick the swimmer first';return}d.add=true}
  if(d.time&&!/^(\d{1,2}:)?\d{1,2}\.\d{2}$/.test(d.time)){fm.querySelector('[data-fixmsg]').textContent='Time like 1:05.32 or 32.10';return}
- if(d.status==='DQ'&&!d.code){fm.querySelector('[data-fixmsg]').textContent='A DQ needs its code';return}
- if(d.code&&CODES.codes&&CODES.codes.length&&!CODES.codes.some(c=>c[0]===d.code)&&
+  if(d.code&&CODES.codes&&CODES.codes.length&&!CODES.codes.some(c=>c[0]===d.code)&&
    !await galaDialog({title:'DQ code '+d.code+' is not in the list',text:d.code+' is not in '+(CODES.source||'the code list')+'. Save it anyway?',ok:'Save it',cancel:'Change it'}))return;
  galaPost('/api/gala/fix',Object.assign({session:+n,event:+event,heat:+heat,lane:+lane},d)).then(()=>{
   delete fm.dataset.dirty;document.activeElement&&document.activeElement.blur();
@@ -7350,8 +7343,8 @@ function cfDqs(s,e,c){
  const box=d.count?`<input type="checkbox" data-tick="${esc(key)}"${t?' checked':''}${lock||(!d.can&&!t)?' disabled':''} aria-label="Confirm the DQs" title="${esc(lock?'Tick off the Quick OCR fixes first':!d.can?'Confirm or withdraw every DQ first':'Tick when checked')}">`:'<input type="checkbox" disabled>';
  const rows=d.rows.map(r=>{const k=s.n+'|'+e.event+'|'+r.h+'|'+r.l,code=r.newCode||r.code;
   const scan=r.scan?(()=>{const rel='sessions/S'+s.n+'/scans/'+r.scan;return ` <a class="sm" href="${esc(galaHref(rel))}#page=${esc(r.page)}" target="_blank" rel="noopener">slip, page ${esc(r.page)}</a>`})():'';
-  const dec=r.action?`<span class="${r.action==='confirm'?'ok':'gwarn'}">${r.action==='confirm'?'✓ DQ '+esc(r.newCode||r.code)+' confirmed':'DQ withdrawn'}</span>${r.reason?` <span class="sm">· ${esc(r.reason)}</span>`:''}<div class="sm">${esc(r.by||'')} · ${esc(agoShort(r.at))} <button type="button" class="sm" data-cfdq="undo">Change</button></div>`
-   :`<input name="code" value="${esc(code)}" list="dqcodes" size="6" aria-label="DQ code"> <button type="button" class="primary" data-cfdq="confirm">Confirm DQ</button> <button type="button" data-cfdq="withdraw">Withdraw</button><div><input name="reason" value="${esc(r.reason||'')}" placeholder="reason (needed to withdraw)" size="26"></div>${r.stale?'<div class="sm gwarn">the slip\'s code changed since it was decided: decide again</div>':''}<div class="sm" data-cfmsg></div>`;
+  const dec=r.action?`<span class="${r.action==='confirm'?'ok':'gwarn'}">${r.action==='confirm'?(r.newCode?'✓ DQ '+esc(r.newCode)+' confirmed':'✓ DQ confirmed, no code'):'DQ withdrawn'}</span>${r.reason?` <span class="sm">· ${esc(r.reason)}</span>`:''}<div class="sm">${esc(r.by||'')} · ${esc(agoShort(r.at))} <button type="button" class="sm" data-cfdq="undo">Change</button></div>`
+   :`<input name="code" value="${esc(code)}" list="dqcodes" size="6" placeholder="no code" aria-label="DQ code (leave empty if Meet Manager has none)" title="Leave empty for a DQ with no code (Meet Manager has no code for every DQ)"> <button type="button" class="primary" data-cfdq="confirm">Confirm DQ</button> <button type="button" data-cfdq="withdraw">Withdraw</button><div><input name="reason" value="${esc(r.reason||'')}" placeholder="reason (needed to withdraw)" size="26"></div>${r.stale?'<div class="sm gwarn">the slip\'s code changed since it was decided: decide again</div>':''}<div class="sm" data-cfmsg></div>`;
   return `<tr class="${r.action?'done':''}"><td>${esc(r.h)}</td><td>${esc(r.l)}</td><td>${esc(r.name||'–')}</td>
    <td>${esc(r.infraction||'–')}${r.back?`<div class="sm">back: ${esc(r.back)}</div>`:''}${r.source==='sheet'?'<div class="sm gwarn">marked on the lane sheet; no slip</div>':''}${scan}</td>
    <td class="t"><b>${esc(r.code||'–')}</b>${r.codeText?`<div class="sm">${esc(r.codeText)}</div>`:''}${r.codeNote?`<div class="sm gwarn">${esc(r.codeNote)}</div>`:''}</td>
@@ -7463,7 +7456,6 @@ document.addEventListener('click',ev=>{const b=ev.target.closest('[data-cfck]');
  const status=v('status'),time=v('time'),code=v('code'),reason=v('reason');
  if(!status){msg.textContent='Pick the result: swam, no-show or DQ';return}
  if(status==='OK'&&!/^(\d{1,2}:)?\d{1,2}\.\d{2}$/.test(time)){msg.textContent='A swim needs its time, like 1:05.32';return}
- if(status==='DQ'&&!code){msg.textContent='A DQ needs its code';return}
  if(!reason){msg.textContent='Give the reason the result is changed';return}
  cfSend(fm,{kind:'check',action:'change',status,time,code,reason})});
 document.addEventListener('click',ev=>{
@@ -7471,7 +7463,6 @@ document.addEventListener('click',ev=>{
  const b=ev.target.closest('[data-cfdq]');if(!b)return;const fm=b.closest('form.cfdq'),act=b.dataset.cfdq,msg=fm.querySelector('[data-cfmsg]');
  if(act==='undo'){cfSend(fm,{kind:'dq',action:''});return}
  const code=((fm.querySelector('input[name=code]')||{}).value||'').trim(),reason=((fm.querySelector('input[name=reason]')||{}).value||'').trim();
- if(act==='confirm'&&!code){msg.textContent='A DQ needs its code';return}
  if(act==='withdraw'&&!reason){msg.textContent='Give the reason the DQ is withdrawn';fm.querySelector('input[name=reason]').focus();return}
  cfSend(fm,{kind:'dq',action:act,code,reason})});
 

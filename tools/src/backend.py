@@ -2646,8 +2646,6 @@ class Gala:
             raise ValueError("result must be OK, NS or DQ")
         if t and not re.fullmatch(r"(?:\d{1,2}:)?\d{1,2}\.\d{2}", t):
             raise ValueError("time must look like 1:05.32 or 32.10")
-        if status == "DQ" and not code:
-            raise ValueError("a DQ needs its code")
         watches = {}
         for col, w in (fix.get("watches") or {}).items():
             if not str(col).isdigit() or not isinstance(w, dict):
@@ -3891,8 +3889,6 @@ class Gala:
             code = str(d.get("code") or "").strip()[:6]
             if action not in ("", "confirm", "withdraw"):
                 raise ValueError("confirm or withdraw the DQ")
-            if action == "confirm" and not code:
-                raise ValueError("a DQ needs its code")
             if action == "withdraw" and not reason:
                 raise ValueError("give the reason the DQ is withdrawn")
             with self.lock:
@@ -3910,7 +3906,7 @@ class Gala:
             else:
                 self._confirm_fix(n, e, h, ln, who, status="", code="")
             self.log("Session %d event %d heat %d lane %d: %s" % (
-                n, e, h, ln, {"confirm": "DQ %s confirmed" % code, "withdraw": "DQ withdrawn: %s" % reason}.get(action, "DQ decision taken back")))
+                n, e, h, ln, {"confirm": ("DQ %s confirmed" % code) if code else "DQ confirmed with no code", "withdraw": "DQ withdrawn: %s" % reason}.get(action, "DQ decision taken back")))
             return
         if kind == "entry":
             row = next((r for r in c["entries"]["rows"] if "%s.%s" % (r["h"], r["l"]) == k), None)
@@ -3951,8 +3947,6 @@ class Gala:
                     raise ValueError("a swim needs its time, like 1:05.32")
                 if t and not re.fullmatch(r"(?:\d{1,2}:)?\d{1,2}\.\d{2}", t):
                     raise ValueError("time must look like 1:05.32 or 32.10")
-                if status == "DQ" and not code:
-                    raise ValueError("a DQ needs its code")
                 if not reason:
                     raise ValueError("give the reason the result is changed")
             with self.lock:
