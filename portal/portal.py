@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.16.12"
+VERSION = "0.16.13"
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 STATUSES = ("open", "answered", "resolved", "on_hold")
 
@@ -1797,6 +1797,23 @@ class Gala:
             label = "S%d/%s" % (n, folder)
         dest = os.path.join(dest_dir, name)
         note = ""
+        # The same file uploaded again under another name ("Event 204 Lane Sheets (2).pdf", a re-sent DQ batch) is set
+        # aside in .replaced/ rather than filed as a new pack, which would be read and merged twice (#93).
+        if folder and not os.path.exists(dest):
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                size = -1
+            twin = next((f["name"] for f in _ls(dest_dir) if not f["dir"] and f["size"] == size
+                         and _same_file(path, os.path.join(dest_dir, f["name"]))), None)
+            if twin:
+                old = os.path.join(dest_dir, ".replaced")
+                os.makedirs(old, exist_ok=True)
+                kept = os.path.join(old, _unique(old, "%s duplicate %s" % (time.strftime("%Y%m%d-%H%M%S"), name)))
+                (shutil.copy2 if copy else shutil.move)(path, kept)
+                self.log("%s is the same file as %s, already in %s: set aside in .replaced, not filed again"
+                         % (name, twin, label), name=name, to=label, kind=kind)
+                return label
         if os.path.exists(dest):
             if _same_file(path, dest):
                 if not copy:
