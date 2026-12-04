@@ -187,3 +187,4 @@ ul.cff{margin:0;padding-left:16px}
 .cfchg{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-top:4px}
 .cfsec button.primary,table.cfrows button.primary{color:#fff}
 table.cfrows td.cfbig{color:#b45309;background:rgba(180,83,9,.12);font-weight:700}
+.cl-ag{width:auto;border-collapse:collapse;margin-top:4px}.cl-ag td,.cl-ag th{padding:1px 14px 1px 0;text-align:left;vertical-align:top}
