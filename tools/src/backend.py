@@ -1486,16 +1486,18 @@ class Gala:
             merge_file = merge_f["name"] if merge_f else None
             qf_file = next((f for f in reports if f["name"].lower().endswith(".json") and "quick" in f["name"].lower()
                             and ev_rx.search(f["name"])), None)
-            fixes = None
+            fixes, fixes_settled = None, 0
             if qf_file:
                 fixes = self._cached("qf", os.path.join(self.sdir(n, "reports"), qf_file["name"]), _read_fixes)
                 tf = os.path.join(self.sdir(n, "reports"), "Event %02d times.json" % e)
                 tmap = self._cached("times", tf, _read_times) if os.path.exists(tf) else None
                 # Only what is flagged now: a check the re-check or a regenerate settled (or that is no longer a Quick
                 # OCR fix) leaves the list, ticked or not. The history is still kept in state.json.
+                hist = self.qf_history(n, e, fixes or [])
+                fixes_settled = sum(1 for f in hist if f.get("cleared"))
                 fixes = [dict(f, row=self.sheet_row(n, e, f["heat"], f["lane"], ocr),
                               times=(tmap or {}).get("%s.%s" % (f["heat"], f["lane"])) or f.get("times"))
-                         for f in self.qf_history(n, e, fixes or []) if not f.get("cleared")]
+                         for f in hist if not f.get("cleared")]
                 # Times for every swim (TP, PB...) come from a check run by the portal: run one if there are none yet.
                 if tmap is None and fixes and (n, e) not in self.rechecks and self.plugin_script("audit_report.py") \
                         and lanes_done.get(e):
@@ -1558,7 +1560,7 @@ class Gala:
                            "status": status, "asked": a, "read": read, "packSig": pack_sig, "run": job or None,
                            "computed": self.state.get("computed", {}).get("S%d:e%d:run" % (n, e)), "merge": merge_file, "mergeAt": merge_f["mtime"] if merge_f else None,
                            "canMerge": can_merge,
-                           "seeded": seeded, "fixes": fixes, "confirm": confirm, "recheck": self.rechecks.get((n, e)), "dqSlips": len(slips_done.get(e, [])),
+                           "seeded": seeded, "fixes": fixes, "fixesSettled": fixes_settled, "confirm": confirm, "recheck": self.rechecks.get((n, e)), "dqSlips": len(slips_done.get(e, [])),
                            "fixesFile": qf_file["name"][:-5] + ".html" if qf_file else None,
                            "handFixes": {k.split("-", 1)[1].replace("-", "."): v for k, v in hand.items()
                                          if k.startswith("%d-" % e) and k.count("-") == 2},
